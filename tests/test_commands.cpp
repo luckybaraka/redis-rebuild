@@ -279,6 +279,21 @@ static void test_zquery() {
     CHECK_EQ(run(db, {"zquery", "z", "0", "", "0", "ten"}).code, (uint32_t)ERR_BAD_ARG);
 }
 
+static void test_zrank() {
+    Database db;
+    run(db, {"zadd", "z", "30", "c"});
+    run(db, {"zadd", "z", "10", "a"});
+    run(db, {"zadd", "z", "20", "b"});
+    CHECK_EQ(run(db, {"zrank", "z", "a"}).num, 0);
+    CHECK_EQ(run(db, {"zrank", "z", "b"}).num, 1);
+    CHECK_EQ(run(db, {"zrank", "z", "c"}).num, 2);
+    run(db, {"zadd", "z", "5", "c"});  // moves to the front
+    CHECK_EQ(run(db, {"zrank", "z", "c"}).num, 0);
+    CHECK_EQ(run(db, {"zrank", "z", "a"}).num, 1);
+    CHECK_EQ(run(db, {"zrank", "z", "nope"}).tag, TAG_NIL);
+    CHECK_EQ(run(db, {"zrank", "missing", "a"}).tag, TAG_NIL);
+}
+
 int main() {
     RUN(test_get_missing_key);
     RUN(test_set_then_get);
@@ -301,5 +316,6 @@ int main() {
     RUN(test_empty_zset_is_deleted);
     RUN(test_type_errors);
     RUN(test_zquery);
+    RUN(test_zrank);
     return check_summary();
 }

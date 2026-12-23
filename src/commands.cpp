@@ -215,6 +215,24 @@ static void do_zscore(Database &db, std::vector<std::string> &cmd, Buffer &out) 
     }
 }
 
+// ZRANK key name: zero-based position in score order, or nil. O(log n)
+// thanks to the subtree counts in the AVL tree.
+static void do_zrank(Database &db, std::vector<std::string> &cmd, Buffer &out) {
+    Entry probe;
+    make_probe(probe, cmd[1]);
+    Entry *entry = nullptr;
+    if (!find_zset(db, probe, &entry, out)) {
+        return;
+    }
+    const std::string &name = cmd[2];
+    ZNode *node = entry ? zset_lookup(&entry->zset, name.data(), name.size()) : nullptr;
+    if (node) {
+        out_int(out, avl_rank(&node->tree));
+    } else {
+        out_nil(out);
+    }
+}
+
 // ZQUERY key score name offset limit
 //
 // Members at or after (score, name) in sorted order, skipping offset of
@@ -268,6 +286,7 @@ static const CommandSpec kCommands[] = {
     {"zrem", 3, do_zrem},
     {"zscore", 3, do_zscore},
     {"zquery", 6, do_zquery},
+    {"zrank", 3, do_zrank},
 };
 
 static void dispatch(Database &db, std::vector<std::string> &cmd, Buffer &out) {

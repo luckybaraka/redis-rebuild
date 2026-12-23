@@ -61,6 +61,7 @@ expect "zscore" "(double) 10" "$(cli zadd board 20 bob >/dev/null; cli zscore bo
 expect "zquery" $'1) "alice"\n2) (double) 10\n3) "bob"\n4) (double) 20' \
     "$(cli zquery board 0 '' 0 10)"
 expect "zquery with offset and limit" $'1) "bob"\n2) (double) 20' "$(cli zquery board 0 '' 1 1)"
+expect "zrank" "(integer) 1" "$(cli zrank board bob)"
 expect "zrem" "(integer) 1" "$(cli zrem board alice)"
 expect "get on a sorted set" "(error) key holds the wrong kind of value" "$(cli get board)"
 expect "bad score" "(error) score is not a valid number" "$(cli zadd board ten carol)"
