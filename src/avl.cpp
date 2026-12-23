@@ -1,5 +1,7 @@
 #include "avl.h"
 
+#include <assert.h>
+
 static uint32_t max_u32(uint32_t a, uint32_t b) {
     return a > b ? a : b;
 }
@@ -96,4 +98,51 @@ AVLNode *avl_fix(AVLNode *node) {
         }
         node = parent;
     }
+}
+
+// Delete a node with at most one child: its child (or nothing) takes its
+// place.
+static AVLNode *avl_del_easy(AVLNode *node) {
+    assert(!node->left || !node->right);
+    AVLNode *child = node->left ? node->left : node->right;
+    AVLNode *parent = node->parent;
+    if (child) {
+        child->parent = parent;
+    }
+    if (!parent) {
+        return child;  // deleted the root
+    }
+    AVLNode **from = parent->left == node ? &parent->left : &parent->right;
+    *from = child;
+    return avl_fix(parent);
+}
+
+AVLNode *avl_del(AVLNode *node) {
+    if (!node->left || !node->right) {
+        return avl_del_easy(node);
+    }
+
+    // Two children. The in-order successor (leftmost node of the right
+    // subtree) has no left child, so it is easy to unlink. Do that, then
+    // put the successor where node was.
+    AVLNode *victim = node->right;
+    while (victim->left) {
+        victim = victim->left;
+    }
+    AVLNode *root = avl_del_easy(victim);
+
+    // Read node's links only now: rebalancing above may have changed them.
+    *victim = *node;
+    if (victim->left) {
+        victim->left->parent = victim;
+    }
+    if (victim->right) {
+        victim->right->parent = victim;
+    }
+    AVLNode **from = &root;
+    if (AVLNode *parent = node->parent) {
+        from = parent->left == node ? &parent->left : &parent->right;
+    }
+    *from = victim;
+    return root;
 }

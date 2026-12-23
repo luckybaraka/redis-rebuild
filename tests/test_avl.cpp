@@ -37,6 +37,21 @@ static void add(Tree &t, uint32_t val) {
     t.root = avl_fix(&item->node);
 }
 
+// Find a node holding val, unlink it and free it. Returns false if there
+// is none.
+static bool del(Tree &t, uint32_t val) {
+    AVLNode *cur = t.root;
+    while (cur && val_of(cur) != val) {
+        cur = val < val_of(cur) ? cur->left : cur->right;
+    }
+    if (!cur) {
+        return false;
+    }
+    t.root = avl_del(cur);
+    delete container_of(cur, Item, node);
+    return true;
+}
+
 // Check every invariant of the subtree and append its values in order.
 // Returns false at the first problem.
 static bool verify(AVLNode *parent, AVLNode *node, std::vector<uint32_t> &out) {
@@ -151,6 +166,105 @@ static void test_random_inserts() {
     free_tree(t.root);
 }
 
+static void test_delete_leaf_and_root() {
+    Tree t;
+    add(t, 2);
+    add(t, 1);
+    add(t, 3);
+    CHECK(del(t, 1));  // leaf
+    CHECK(tree_matches(t, {2, 3}));
+    CHECK(del(t, 2));  // root with one child
+    CHECK(tree_matches(t, {3}));
+    CHECK(del(t, 3));  // last node
+    CHECK(t.root == nullptr);
+    CHECK(!del(t, 3));
+}
+
+// Deleting a node with two children swaps in its successor.
+static void test_delete_node_with_two_children() {
+    Tree t;
+    std::multiset<uint32_t> want;
+    for (uint32_t v : {50, 30, 70, 20, 40, 60, 80, 35, 45}) {
+        add(t, v);
+        want.insert(v);
+    }
+    for (uint32_t v : {30, 50, 70}) {  // all have two children at this point
+        CHECK(del(t, v));
+        want.erase(v);
+        CHECK(tree_matches(t, want));
+    }
+    free_tree(t.root);
+}
+
+// Every size up to 100, delete every position. Covers the shapes where a
+// delete rebalances at each level of the tree.
+static void test_delete_every_position() {
+    bool ok = true;
+    for (uint32_t size = 1; size < 100 && ok; size++) {
+        for (uint32_t victim = 0; victim < size && ok; victim++) {
+            Tree t;
+            std::multiset<uint32_t> want;
+            for (uint32_t i = 0; i < size; i++) {
+                add(t, i);
+                want.insert(i);
+            }
+            del(t, victim);
+            want.erase(victim);
+            ok = tree_matches(t, want);
+            free_tree(t.root);
+        }
+    }
+    CHECK(ok);
+}
+
+// Every size up to 100, insert into every position of a tree that already
+// holds the other values.
+static void test_insert_every_position() {
+    bool ok = true;
+    for (uint32_t size = 1; size < 100 && ok; size++) {
+        for (uint32_t extra = 0; extra < size && ok; extra++) {
+            Tree t;
+            std::multiset<uint32_t> want;
+            for (uint32_t i = 0; i < size; i++) {
+                if (i != extra) {
+                    add(t, i);
+                    want.insert(i);
+                }
+            }
+            add(t, extra);
+            want.insert(extra);
+            ok = tree_matches(t, want);
+            free_tree(t.root);
+        }
+    }
+    CHECK(ok);
+}
+
+// Random inserts and deletes against std::multiset, verifying the whole
+// tree after every step.
+static void test_random_operations() {
+    Tree t;
+    std::multiset<uint32_t> want;
+    srand(11);
+    bool ok = true;
+    for (int step = 0; step < 5000 && ok; step++) {
+        uint32_t v = (uint32_t)rand() % 300;
+        if (rand() % 2) {
+            add(t, v);
+            want.insert(v);
+        } else {
+            bool found = want.count(v) > 0;
+            ok = del(t, v) == found;
+            if (found) {
+                want.erase(want.find(v));
+            }
+        }
+        ok = ok && tree_matches(t, want);
+    }
+    CHECK(ok);
+    free_tree(t.root);
+}
+
 int main() {
     RUN(test_empty_tree);
     RUN(test_sorted_inserts_stay_balanced);
@@ -158,5 +272,10 @@ int main() {
     RUN(test_zigzag_inserts);
     RUN(test_duplicates);
     RUN(test_random_inserts);
+    RUN(test_delete_leaf_and_root);
+    RUN(test_delete_node_with_two_children);
+    RUN(test_delete_every_position);
+    RUN(test_insert_every_position);
+    RUN(test_random_operations);
     return check_summary();
 }

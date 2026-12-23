@@ -24,3 +24,7 @@ inline uint32_t avl_height(const AVLNode *node) {
 // children. Walks up to the root restoring balance, and returns the new
 // root.
 AVLNode *avl_fix(AVLNode *node);
+
+// Unlink node from its tree and return the new root. The node itself is
+// not freed.
+AVLNode *avl_del(AVLNode *node);
