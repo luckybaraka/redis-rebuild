@@ -1,3 +1,7 @@
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include <string>
 
 #include "check.h"
@@ -40,6 +44,44 @@ static void test_scalars() {
     CHECK(format_value(e) == "(error) unknown command 'x'\n");
 }
 
+static std::string dbl(double d) {
+    Value v;
+    v.tag = TAG_DBL;
+    v.dbl = d;
+    return format_value(v);
+}
+
+// Shortest text that still reads back as the same double.
+static void test_doubles_print_shortest_exact_form() {
+    CHECK(dbl(1.1) == "(double) 1.1\n");
+    CHECK(dbl(0.1 + 0.2) == "(double) 0.30000000000000004\n");  // really not 0.3
+    CHECK(dbl(1.0 / 3) == "(double) 0.3333333333333333\n");
+    CHECK(dbl(100) == "(double) 100\n");  // not 1e+02
+    CHECK(dbl(123456789) == "(double) 123456789\n");
+    CHECK(dbl(0.000125) == "(double) 0.000125\n");
+    CHECK(dbl(-2.5) == "(double) -2.5\n");
+    CHECK(dbl(1e300) == "(double) 1e+300\n");
+    CHECK(dbl(-0.0) == "(double) -0\n");
+    CHECK(dbl(1.0 / 0.0) == "(double) inf\n");
+}
+
+// Whatever is printed must parse back to the identical double.
+static void test_doubles_round_trip() {
+    srand(14);
+    bool ok = true;
+    for (int i = 0; i < 100000 && ok; i++) {
+        uint64_t bits = ((uint64_t)rand() << 33) ^ ((uint64_t)rand() << 11) ^ (uint64_t)rand();
+        double d;
+        memcpy(&d, &bits, 8);
+        if (isnan(d)) {
+            continue;
+        }
+        std::string text = dbl(d).substr(9);  // drop "(double) "
+        ok = strtod(text.c_str(), nullptr) == d;
+    }
+    CHECK(ok);
+}
+
 static void test_string_escaping() {
     CHECK(format_value(str("")) == "\"\"\n");
     CHECK(format_value(str("say \"hi\"\\")) == "\"say \\\"hi\\\"\\\\\"\n");
@@ -72,6 +114,8 @@ static void test_wide_labels() {
 
 int main() {
     RUN(test_scalars);
+    RUN(test_doubles_print_shortest_exact_form);
+    RUN(test_doubles_round_trip);
     RUN(test_string_escaping);
     RUN(test_arrays);
     RUN(test_nested_arrays);

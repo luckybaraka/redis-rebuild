@@ -1,6 +1,8 @@
 #include "format.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 static std::string quoted(const std::string &s) {
     std::string q = "\"";
@@ -23,6 +25,31 @@ static std::string quoted(const std::string &s) {
     return q + "\"";
 }
 
+// The shortest decimal text that reads back as exactly d, so 1.1 prints
+// as 1.1 and not 1.1000000000000001. 17 significant digits always suffice
+// for a double.
+static std::string shortest_double(double d) {
+    char buf[64];
+    int precision = 1;
+    for (; precision < 17; precision++) {
+        snprintf(buf, sizeof(buf), "%.*g", precision, d);
+        if (strtod(buf, nullptr) == d) {
+            break;
+        }
+    }
+    // %g turns to exponent form once the integer part has more digits than
+    // the precision, so 100 would print as 1e+02. Below 1e17 use at least
+    // as many digits as the integer part has.
+    if (fabs(d) < 1e17) {
+        int int_digits = snprintf(buf, sizeof(buf), "%.0f", fabs(d));
+        if (int_digits > precision) {
+            precision = int_digits;
+        }
+    }
+    snprintf(buf, sizeof(buf), "%.*g", precision, d);
+    return buf;
+}
+
 static void format_into(const Value &v, size_t indent, std::string &out) {
     char num[64];
     switch (v.tag) {
@@ -40,8 +67,7 @@ static void format_into(const Value &v, size_t indent, std::string &out) {
         out += num;
         break;
     case TAG_DBL:
-        snprintf(num, sizeof(num), "(double) %.17g\n", v.dbl);
-        out += num;
+        out += "(double) " + shortest_double(v.dbl) + "\n";
         break;
     case TAG_ARR:
         if (v.items.empty()) {
