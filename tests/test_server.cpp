@@ -15,6 +15,7 @@
 #include "check.h"
 #include "net.h"
 #include "protocol.h"
+#include "wire.h"
 
 static uint16_t g_port = 0;
 static pid_t g_server = -1;
@@ -74,27 +75,67 @@ static bool server_alive() {
     return waitpid(g_server, nullptr, WNOHANG) == 0;
 }
 
-// Small, huge, small in one pipeline. The huge one is bigger than any
-// socket buffer, so the server needs many loop passes to read it and
-// many more to write the echo back.
-static void test_large_message_in_pipeline() {
+static void test_set_get_del() {
+    int fd = connect_or_die();
+    Reply r;
+    send_cmd(fd, {"get", "e2e"});
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.status, (uint32_t)RES_NX);
+
+    send_cmd(fd, {"set", "e2e", "hello"});
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.status, (uint32_t)RES_OK);
+
+    send_cmd(fd, {"get", "e2e"});
+    CHECK(recv_reply(fd, r));
+    CHECK(r.data == "hello");
+
+    send_cmd(fd, {"del", "e2e"});
+    CHECK(recv_reply(fd, r));
+    send_cmd(fd, {"get", "e2e"});
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.status, (uint32_t)RES_NX);
+    close(fd);
+}
+
+// Data written on one connection is visible on another: there is one
+// keyspace for the whole server.
+static void test_keyspace_is_shared() {
+    int writer = connect_or_die();
+    int reader = connect_or_die();
+    Reply r;
+    send_cmd(writer, {"set", "shared", "yes"});
+    CHECK(recv_reply(writer, r));
+    send_cmd(reader, {"get", "shared"});
+    CHECK(recv_reply(reader, r));
+    CHECK(r.data == "yes");
+    close(writer);
+    close(reader);
+}
+
+// SET of a 16 MiB value between two small commands, all pipelined, then
+// GET it back. The value is far bigger than any socket buffer, so the
+// server needs many loop passes to read it and to write the GET reply.
+static void test_large_value_in_pipeline() {
     int fd = connect_or_die();
     std::string big(16 << 20, '\0');
     for (size_t i = 0; i < big.size(); i++) {
         big[i] = (char)('a' + i % 26);
     }
 
-    CHECK_EQ(send_frame(fd, "first", 5), 0);
-    CHECK_EQ(send_frame(fd, big.data(), big.size()), 0);
-    CHECK_EQ(send_frame(fd, "last", 4), 0);
+    CHECK_EQ(send_cmd(fd, {"set", "small", "1"}), 0);
+    CHECK_EQ(send_cmd(fd, {"set", "big", big}), 0);
+    CHECK_EQ(send_cmd(fd, {"get", "small"}), 0);
+    Reply r;
+    for (int i = 0; i < 3; i++) {
+        CHECK(recv_reply(fd, r));
+        CHECK_EQ(r.status, (uint32_t)RES_OK);
+    }
+    CHECK(r.data == "1");
 
-    std::string reply;
-    CHECK_EQ(recv_frame(fd, reply), 0);
-    CHECK(reply == "first");
-    CHECK_EQ(recv_frame(fd, reply), 0);
-    CHECK(reply == big);
-    CHECK_EQ(recv_frame(fd, reply), 0);
-    CHECK(reply == "last");
+    CHECK_EQ(send_cmd(fd, {"get", "big"}), 0);
+    CHECK(recv_reply(fd, r));
+    CHECK(r.data == big);
     close(fd);
 }
 
@@ -108,13 +149,15 @@ static void test_many_clients_at_once() {
         fds.push_back(connect_or_die());
     }
     for (int i = n - 1; i >= 0; i--) {
-        std::string m = "client-" + std::to_string(i);
-        CHECK_EQ(send_frame(fds[i], m.data(), m.size()), 0);
+        std::string id = std::to_string(i);
+        CHECK_EQ(send_cmd(fds[i], {"set", "client:" + id, id}), 0);
+        CHECK_EQ(send_cmd(fds[i], {"get", "client:" + id}), 0);
     }
     for (int i = 0; i < n; i++) {
-        std::string reply;
-        CHECK_EQ(recv_frame(fds[i], reply), 0);
-        CHECK(reply == "client-" + std::to_string(i));
+        Reply r;
+        CHECK(recv_reply(fds[i], r));
+        CHECK(recv_reply(fds[i], r));
+        CHECK(r.data == std::to_string(i));
         close(fds[i]);
     }
 }
@@ -144,10 +187,12 @@ static void test_client_leaving_mid_request() {
     close(fd);
 
     int other = connect_or_die();
-    std::string reply;
-    CHECK_EQ(send_frame(other, "still here", 10), 0);
-    CHECK_EQ(recv_frame(other, reply), 0);
-    CHECK(reply == "still here");
+    Reply r;
+    CHECK_EQ(send_cmd(other, {"set", "after", "still here"}), 0);
+    CHECK(recv_reply(other, r));
+    CHECK_EQ(send_cmd(other, {"get", "after"}), 0);
+    CHECK(recv_reply(other, r));
+    CHECK(r.data == "still here");
     close(other);
     CHECK(server_alive());
 }
@@ -157,7 +202,9 @@ int main() {
     alarm(60);  // fail loudly rather than hang if the server deadlocks
 
     start_server();
-    RUN(test_large_message_in_pipeline);
+    RUN(test_set_get_del);
+    RUN(test_keyspace_is_shared);
+    RUN(test_large_value_in_pipeline);
     RUN(test_many_clients_at_once);
     RUN(test_oversized_request_closes_connection);
     RUN(test_client_leaving_mid_request);

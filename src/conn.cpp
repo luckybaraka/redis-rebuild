@@ -9,7 +9,7 @@
 #include "net.h"
 #include "protocol.h"
 
-Conn *handle_accept(int listen_fd) {
+Conn *handle_accept(int listen_fd, Database *db) {
     struct sockaddr_in peer = {};
     socklen_t peer_len = sizeof(peer);
     int fd = accept(listen_fd, (struct sockaddr *)&peer, &peer_len);
@@ -20,12 +20,14 @@ Conn *handle_accept(int listen_fd) {
 
     Conn *conn = new Conn();
     conn->fd = fd;
+    conn->db = db;
     conn->want_read = true;
     return conn;
 }
 
 // Parse one request from the front of incoming, if a whole one is there,
-// and queue the reply. Returns false when more data is needed.
+// run it and queue the reply. Returns false when more data is needed or
+// the connection should close.
 static bool try_one_request(Conn *conn) {
     if (conn->incoming.size() < kHeaderSize) {
         return false;
@@ -40,11 +42,12 @@ static bool try_one_request(Conn *conn) {
     }
     const uint8_t *body = conn->incoming.data() + kHeaderSize;
 
-    // Echo the request back for now.
-    uint8_t header[kHeaderSize];
-    put_u32_le(header, len);
-    conn->outgoing.append(header, kHeaderSize);
-    conn->outgoing.append(body, len);
+    std::vector<std::string> cmd;
+    if (parse_request(body, len, cmd) < 0) {
+        conn->want_close = true;  // the framing is fine but the body is junk
+        return false;
+    }
+    run_command(*conn->db, cmd, conn->outgoing);
 
     conn->incoming.consume(kHeaderSize + len);
     return true;

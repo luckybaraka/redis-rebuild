@@ -17,6 +17,10 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 
+cli() {
+    "$BIN/client" -p "$PORT" "$@" 2>&1 || true
+}
+
 expect() {
     local name=$1 want=$2 got=$3
     if [[ "$got" == "$want" ]]; then
@@ -29,32 +33,40 @@ expect() {
     fi
 }
 
-expect "single request" "server says: hello" \
-    "$("$BIN/client" "$PORT" hello)"
-
-expect "pipelined requests on one connection" \
-    $'server says: a\nserver says: b\nserver says: c' \
-    "$("$BIN/client" "$PORT" a b c)"
+expect "get on a missing key" "(nil)" "$(cli get name)"
+expect "set" "OK" "$(cli set name lucky)"
+expect "get after set" "lucky" "$(cli get name)"
+expect "value with spaces" "OK" "$(cli set greeting 'hello there')"
+expect "get value with spaces" "hello there" "$(cli get greeting)"
+expect "del" "OK" "$(cli del name)"
+expect "get after del" "(nil)" "$(cli get name)"
+expect "unknown command" "(error) unknown command 'ping'" "$(cli ping)"
+expect "wrong arity" "(error) wrong number of arguments for 'get'" "$(cli get a b)"
+expect "client exits non-zero on error" "1" \
+    "$("$BIN/client" -p "$PORT" nope >/dev/null 2>&1; echo $?)"
 
 # A header claiming about 2 GiB must be refused without taking the server down.
 exec 3<>"/dev/tcp/127.0.0.1/$PORT"
 printf '\xff\xff\xff\x7f' >&3
 exec 3>&-
-expect "server survives an oversized header" "server says: still-there" \
-    "$("$BIN/client" "$PORT" still-there)"
+expect "server survives an oversized header" "(nil)" "$(cli get name)"
 
 # A client that sends half a header and hangs up.
 exec 3<>"/dev/tcp/127.0.0.1/$PORT"
 printf '\x05\x00' >&3
 exec 3>&-
-expect "server survives a truncated header" "server says: again" \
-    "$("$BIN/client" "$PORT" again)"
+expect "server survives a truncated header" "(nil)" "$(cli get name)"
+
+# A complete frame whose body is not a command list.
+exec 3<>"/dev/tcp/127.0.0.1/$PORT"
+printf '\x04\x00\x00\x00junk' >&3
+exec 3>&-
+expect "server survives a malformed body" "hello there" "$(cli get greeting)"
 
 # An idle client holding a connection open must not block anyone else.
-# With the old blocking loop this hung until the idle client left.
 exec 4<>"/dev/tcp/127.0.0.1/$PORT"
-expect "idle client does not block others" "server says: hi" \
-    "$(timeout 2 "$BIN/client" "$PORT" hi)"
+expect "idle client does not block others" "hello there" \
+    "$(timeout 2 "$BIN/client" -p "$PORT" get greeting)"
 exec 4>&-
 
 echo "integration: $failures failed"

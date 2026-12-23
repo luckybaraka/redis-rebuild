@@ -15,20 +15,29 @@
 
 static const uint16_t kDefaultPort = 1234;
 
-// Usage: client [port] [message...]
-// Sends each message as its own request and prints every reply.
+static void usage() {
+    fprintf(stderr, "usage: client [-p port] command [args...]\n"
+                    "  e.g. client set name lucky\n"
+                    "       client get name\n");
+    exit(2);
+}
+
 int main(int argc, char **argv) {
-    uint16_t port = argc > 1 ? (uint16_t)atoi(argv[1]) : kDefaultPort;
-    std::vector<std::string> messages(argv + (argc > 2 ? 2 : argc), argv + argc);
-    if (messages.empty()) {
-        messages = {"hello1", "hello2"};
+    uint16_t port = kDefaultPort;
+    int first = 1;
+    if (argc > 2 && strcmp(argv[1], "-p") == 0) {
+        port = (uint16_t)atoi(argv[2]);
+        first = 3;
     }
+    if (first >= argc) {
+        usage();
+    }
+    std::vector<std::string> cmd(argv + first, argv + argc);
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         die("socket");
     }
-
     struct sockaddr_in addr = {};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
@@ -37,25 +46,34 @@ int main(int argc, char **argv) {
         die("connect");
     }
 
-    // Send everything first, then read the replies. This is pipelining:
-    // the server sees several requests at once and must answer each.
-    for (const std::string &m : messages) {
-        if (send_frame(fd, m.data(), m.size()) < 0) {
-            fprintf(stderr, "could not send request (max %zu bytes)\n", kMaxMsg);
-            close(fd);
-            return 1;
-        }
+    std::string body;
+    encode_request(cmd, body);
+    if (send_frame(fd, body.data(), body.size()) < 0) {
+        fprintf(stderr, "could not send request (max %zu bytes)\n", kMaxMsg);
+        return 1;
     }
-    for (size_t i = 0; i < messages.size(); i++) {
-        std::string reply;
-        if (recv_frame(fd, reply) < 0) {
-            fprintf(stderr, "%s\n", errno == 0 ? "server closed the connection"
-                                               : strerror(errno));
-            close(fd);
-            return 1;
-        }
-        printf("server says: %s\n", reply.c_str());
+
+    std::string reply, data;
+    uint32_t status = 0;
+    if (recv_frame(fd, reply) < 0 || parse_response(reply, status, data) < 0) {
+        fprintf(stderr, "%s\n", errno == 0 ? "server closed the connection"
+                                           : strerror(errno));
+        return 1;
     }
     close(fd);
-    return 0;
+
+    switch (status) {
+    case RES_OK:
+        printf("%s\n", data.empty() ? "OK" : data.c_str());
+        return 0;
+    case RES_NX:
+        printf("(nil)\n");
+        return 0;
+    case RES_ERR:
+        printf("(error) %s\n", data.c_str());
+        return 1;
+    default:
+        printf("(unknown status %u) %s\n", status, data.c_str());
+        return 1;
+    }
 }

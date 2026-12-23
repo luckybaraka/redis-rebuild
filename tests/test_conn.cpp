@@ -11,9 +11,11 @@
 #include "conn.h"
 #include "net.h"
 #include "protocol.h"
+#include "wire.h"
 
 // A Conn on one end of a socketpair, with the other end playing client.
 struct Fixture {
+    Database db;
     Conn conn;
     int client = -1;
     Fixture() {
@@ -23,6 +25,7 @@ struct Fixture {
         }
         fd_set_nonblocking(fds[0]);
         conn.fd = fds[0];
+        conn.db = &db;
         conn.want_read = true;
         client = fds[1];
     }
@@ -34,9 +37,9 @@ struct Fixture {
     }
 };
 
-static void test_echoes_one_request() {
+static void test_answers_one_request() {
     Fixture f;
-    send_frame(f.client, "ping", 4);
+    send_cmd(f.client, {"set", "k", "v"});
 
     // The reply goes out straight from handle_read, no handle_write needed.
     handle_read(&f.conn);
@@ -45,50 +48,58 @@ static void test_echoes_one_request() {
     CHECK(!f.conn.want_close);
     CHECK(f.conn.outgoing.empty());
 
-    std::string reply;
-    CHECK_EQ(recv_frame(f.client, reply), 0);
-    CHECK(reply == "ping");
+    Reply r;
+    CHECK(recv_reply(f.client, r));
+    CHECK_EQ(r.status, (uint32_t)RES_OK);
+    CHECK(f.db.data["k"] == "v");
 }
 
 // The request arrives in two pieces. Nothing should be answered until the
 // whole frame is in.
 static void test_waits_for_whole_request() {
     Fixture f;
-    const uint8_t header[4] = {5, 0, 0, 0};
+    f.db.data["key"] = "value";
+    std::string body;
+    encode_request({"get", "key"}, body);
+    uint8_t header[4];
+    put_u32_le(header, (uint32_t)body.size());
+
     write_all(f.client, (const char *)header, 4);
     handle_read(&f.conn);
     CHECK(f.conn.outgoing.empty());
     CHECK(f.conn.want_read);
 
-    write_all(f.client, "hel", 3);
+    write_all(f.client, body.data(), 5);
     handle_read(&f.conn);
     CHECK(f.conn.outgoing.empty());
 
-    write_all(f.client, "lo", 2);
+    write_all(f.client, body.data() + 5, body.size() - 5);
     handle_read(&f.conn);
     CHECK(f.conn.incoming.empty());
 
-    std::string reply;
-    CHECK_EQ(recv_frame(f.client, reply), 0);
-    CHECK(reply == "hello");
+    Reply r;
+    CHECK(recv_reply(f.client, r));
+    CHECK(r.data == "value");
 }
 
 // Three requests sent back to back usually land in one read(). All three
 // must be answered, in order, without waiting for more input.
 static void test_answers_pipelined_requests() {
     Fixture f;
-    send_frame(f.client, "one", 3);
-    send_frame(f.client, "two", 3);
-    send_frame(f.client, "three", 5);
+    send_cmd(f.client, {"set", "k", "one"});
+    send_cmd(f.client, {"get", "k"});
+    send_cmd(f.client, {"get", "missing"});
 
     handle_read(&f.conn);
     CHECK(f.conn.incoming.empty());
 
-    for (const char *want : {"one", "two", "three"}) {
-        std::string reply;
-        CHECK_EQ(recv_frame(f.client, reply), 0);
-        CHECK(reply == want);
-    }
+    Reply r;
+    CHECK(recv_reply(f.client, r));
+    CHECK_EQ(r.status, (uint32_t)RES_OK);
+    CHECK(recv_reply(f.client, r));
+    CHECK(r.data == "one");
+    CHECK(recv_reply(f.client, r));
+    CHECK_EQ(r.status, (uint32_t)RES_NX);
 }
 
 static void test_closes_on_oversized_length() {
@@ -99,6 +110,15 @@ static void test_closes_on_oversized_length() {
 
     handle_read(&f.conn);
     CHECK(f.conn.want_close);
+}
+
+// A well-framed message whose body is not a valid command list.
+static void test_closes_on_malformed_body() {
+    Fixture f;
+    send_frame(f.client, "junk", 4);
+    handle_read(&f.conn);
+    CHECK(f.conn.want_close);
+    CHECK(f.conn.outgoing.empty());
 }
 
 static void test_closes_on_eof() {
@@ -117,7 +137,7 @@ static void test_read_without_data_is_harmless() {
 
 static void test_write_to_closed_peer_closes() {
     Fixture f;
-    send_frame(f.client, "ping", 4);
+    send_cmd(f.client, {"get", "k"});
     shutdown(f.client, SHUT_RD);  // client will not read the reply
     close(f.client);
     f.client = -1;
@@ -178,10 +198,12 @@ static void test_accept_makes_nonblocking_conn() {
     int client = socket(AF_INET, SOCK_STREAM, 0);
     CHECK_EQ(connect(client, (struct sockaddr *)&addr, sizeof(addr)), 0);
 
-    Conn *conn = handle_accept(listen_fd);
+    Database db;
+    Conn *conn = handle_accept(listen_fd, &db);
     CHECK(conn != nullptr);
     if (conn) {
         CHECK(conn->want_read);
+        CHECK(conn->db == &db);
         char c;
         CHECK_EQ(read(conn->fd, &c, 1), -1);
         CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
@@ -194,10 +216,11 @@ static void test_accept_makes_nonblocking_conn() {
 
 int main() {
     signal(SIGPIPE, SIG_IGN);
-    RUN(test_echoes_one_request);
+    RUN(test_answers_one_request);
     RUN(test_waits_for_whole_request);
     RUN(test_answers_pipelined_requests);
     RUN(test_closes_on_oversized_length);
+    RUN(test_closes_on_malformed_body);
     RUN(test_closes_on_eof);
     RUN(test_read_without_data_is_harmless);
     RUN(test_write_to_closed_peer_closes);

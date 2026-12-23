@@ -53,6 +53,7 @@ int main(int argc, char **argv) {
     // Indexed by fd. The kernel hands out the lowest free fd, so this stays
     // compact.
     std::vector<Conn *> fd2conn;
+    Database db;
     std::vector<struct pollfd> poll_args;
 
     while (true) {
@@ -83,7 +84,7 @@ int main(int argc, char **argv) {
         }
 
         if (poll_args[0].revents) {
-            if (Conn *conn = handle_accept(listen_fd)) {
+            if (Conn *conn = handle_accept(listen_fd, &db)) {
                 if (fd2conn.size() <= (size_t)conn->fd) {
                     fd2conn.resize(conn->fd + 1);
                 }
