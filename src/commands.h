@@ -1,14 +1,20 @@
 #pragma once
 
-#include <map>
 #include <string>
 #include <vector>
 
 #include "buffer.h"
+#include "hashtable.h"
 
-// The keyspace. A std::map stands in until chapter 8 brings a hash table.
+// The keyspace: a progressively resized hash table of Entry nodes.
+// Owns its entries and frees them on destruction.
 struct Database {
-    std::map<std::string, std::string> data;
+    HMap keys;
+
+    Database() = default;
+    Database(const Database &) = delete;
+    Database &operator=(const Database &) = delete;
+    ~Database();
 };
 
 // Run one command against db and append its response frame to out.

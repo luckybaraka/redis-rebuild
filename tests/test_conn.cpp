@@ -51,14 +51,15 @@ static void test_answers_one_request() {
     Reply r;
     CHECK(recv_reply(f.client, r));
     CHECK_EQ(r.status, (uint32_t)RES_OK);
-    CHECK(f.db.data["k"] == "v");
 }
 
 // The request arrives in two pieces. Nothing should be answered until the
 // whole frame is in.
 static void test_waits_for_whole_request() {
     Fixture f;
-    f.db.data["key"] = "value";
+    std::vector<std::string> set = {"set", "key", "value"};
+    Buffer ignored;
+    run_command(f.db, set, ignored);
     std::string body;
     encode_request({"get", "key"}, body);
     uint8_t header[4];

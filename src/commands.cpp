@@ -4,6 +4,39 @@
 
 #include "protocol.h"
 
+// One key-value pair, with the hash table node embedded in it.
+struct Entry {
+    HNode node;
+    std::string key;
+    std::string value;
+};
+
+static bool entry_eq(HNode *a, HNode *b) {
+    return container_of(a, Entry, node)->key == container_of(b, Entry, node)->key;
+}
+
+// Build a lookup probe by taking the key out of the command, which saves
+// copying it.
+static void make_probe(Entry &probe, std::string &key) {
+    probe.key.swap(key);
+    probe.node.hcode = str_hash((const uint8_t *)probe.key.data(), probe.key.size());
+}
+
+static Entry *lookup(Database &db, Entry &probe) {
+    HNode *node = hm_lookup(&db.keys, &probe.node, entry_eq);
+    return node ? container_of(node, Entry, node) : nullptr;
+}
+
+static bool free_entry(HNode *node, void *) {
+    delete container_of(node, Entry, node);
+    return true;
+}
+
+Database::~Database() {
+    hm_foreach(&keys, free_entry, nullptr);
+    hm_clear(&keys);
+}
+
 static void reply(Buffer &out, uint32_t status, const std::string &data = "") {
     size_t start = begin_response(out, status);
     out.append((const uint8_t *)data.data(), data.size());
@@ -11,21 +44,37 @@ static void reply(Buffer &out, uint32_t status, const std::string &data = "") {
 }
 
 static void do_get(Database &db, std::vector<std::string> &cmd, Buffer &out) {
-    auto it = db.data.find(cmd[1]);
-    if (it == db.data.end()) {
+    Entry probe;
+    make_probe(probe, cmd[1]);
+    Entry *entry = lookup(db, probe);
+    if (!entry) {
         reply(out, RES_NX);
         return;
     }
-    reply(out, RES_OK, it->second);  // copied once, straight into out
+    reply(out, RES_OK, entry->value);  // copied once, straight into out
 }
 
 static void do_set(Database &db, std::vector<std::string> &cmd, Buffer &out) {
-    db.data[cmd[1]] = std::move(cmd[2]);
+    Entry probe;
+    make_probe(probe, cmd[1]);
+    if (Entry *entry = lookup(db, probe)) {
+        entry->value.swap(cmd[2]);
+    } else {
+        Entry *fresh = new Entry();
+        fresh->node.hcode = probe.node.hcode;
+        fresh->key.swap(probe.key);
+        fresh->value.swap(cmd[2]);
+        hm_insert(&db.keys, &fresh->node);
+    }
     reply(out, RES_OK);
 }
 
 static void do_del(Database &db, std::vector<std::string> &cmd, Buffer &out) {
-    db.data.erase(cmd[1]);
+    Entry probe;
+    make_probe(probe, cmd[1]);
+    if (HNode *node = hm_delete(&db.keys, &probe.node, entry_eq)) {
+        delete container_of(node, Entry, node);
+    }
     reply(out, RES_OK);
 }
 

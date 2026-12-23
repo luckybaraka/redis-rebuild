@@ -44,7 +44,7 @@ static void test_set_overwrites() {
     run(db, {"set", "k", "first"});
     run(db, {"set", "k", "second"});
     CHECK(run(db, {"get", "k"}).data == "second");
-    CHECK_EQ(db.data.size(), 1u);
+    CHECK_EQ(hm_size(&db.keys), 1u);
 }
 
 static void test_del() {
@@ -93,12 +93,36 @@ static void test_wrong_arg_count() {
     CHECK(r.data == "wrong number of arguments for 'set'");
     CHECK_EQ(run(db, {"get"}).status, (uint32_t)RES_ERR);
     CHECK_EQ(run(db, {"get", "a", "b"}).status, (uint32_t)RES_ERR);
-    CHECK(db.data.empty());
+    CHECK_EQ(hm_size(&db.keys), 0u);
 }
 
 static void test_empty_command() {
     Database db;
     CHECK_EQ(run(db, {}).status, (uint32_t)RES_ERR);
+}
+
+// Enough keys to go through many resizes, then delete them all. ASan
+// checks nothing leaks and the destructor frees what is left.
+static void test_many_keys() {
+    Database db;
+    const int n = 50000;
+    for (int i = 0; i < n; i++) {
+        run(db, {"set", "key:" + std::to_string(i), std::to_string(i * 2)});
+    }
+    CHECK_EQ(hm_size(&db.keys), (size_t)n);
+    bool all_found = true;
+    for (int i = 0; i < n; i++) {
+        if (run(db, {"get", "key:" + std::to_string(i)}).data != std::to_string(i * 2)) {
+            all_found = false;
+        }
+    }
+    CHECK(all_found);
+    for (int i = 0; i < n; i += 2) {
+        run(db, {"del", "key:" + std::to_string(i)});
+    }
+    CHECK_EQ(hm_size(&db.keys), (size_t)n / 2);
+    CHECK_EQ(run(db, {"get", "key:0"}).status, (uint32_t)RES_NX);
+    CHECK(run(db, {"get", "key:1"}).data == "2");
 }
 
 int main() {
@@ -112,5 +136,6 @@ int main() {
     RUN(test_unknown_command);
     RUN(test_wrong_arg_count);
     RUN(test_empty_command);
+    RUN(test_many_keys);
     return check_summary();
 }
