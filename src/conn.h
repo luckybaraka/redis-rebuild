@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <vector>
+#include "buffer.h"
 
 // State for one client connection in the event loop. The want_* flags
 // tell the loop what to poll for next.
@@ -12,8 +12,8 @@ struct Conn {
     bool want_read = false;
     bool want_write = false;
     bool want_close = false;
-    std::vector<uint8_t> incoming;  // bytes read but not yet parsed
-    std::vector<uint8_t> outgoing;  // replies waiting to be written
+    Buffer incoming;  // bytes read but not yet parsed
+    Buffer outgoing;  // replies waiting to be written
 };
 
 // Accept a pending connection, make it non-blocking and wrap it in a Conn.

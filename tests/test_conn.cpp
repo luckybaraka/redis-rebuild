@@ -132,7 +132,7 @@ static void test_write_to_closed_peer_closes() {
 static void test_partial_write_waits_for_pollout() {
     Fixture f;
     std::string big(4 << 20, 'b');
-    f.conn.outgoing.assign(big.begin(), big.end());
+    f.conn.outgoing.append((const uint8_t *)big.data(), big.size());
     f.conn.want_read = false;
     f.conn.want_write = true;
 

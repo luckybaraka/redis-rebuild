@@ -9,14 +9,6 @@
 #include "net.h"
 #include "protocol.h"
 
-static void buf_append(std::vector<uint8_t> &buf, const uint8_t *data, size_t len) {
-    buf.insert(buf.end(), data, data + len);
-}
-
-static void buf_consume(std::vector<uint8_t> &buf, size_t n) {
-    buf.erase(buf.begin(), buf.begin() + n);
-}
-
 Conn *handle_accept(int listen_fd) {
     struct sockaddr_in peer = {};
     socklen_t peer_len = sizeof(peer);
@@ -51,10 +43,10 @@ static bool try_one_request(Conn *conn) {
     // Echo the request back for now.
     uint8_t header[kHeaderSize];
     put_u32_le(header, len);
-    buf_append(conn->outgoing, header, kHeaderSize);
-    buf_append(conn->outgoing, body, len);
+    conn->outgoing.append(header, kHeaderSize);
+    conn->outgoing.append(body, len);
 
-    buf_consume(conn->incoming, kHeaderSize + len);
+    conn->incoming.consume(kHeaderSize + len);
     return true;
 }
 
@@ -68,7 +60,7 @@ void handle_read(Conn *conn) {
         conn->want_close = true;  // error or EOF
         return;
     }
-    buf_append(conn->incoming, rbuf, (size_t)n);
+    conn->incoming.append(rbuf, (size_t)n);
 
     // A single read can hold several pipelined requests. Answer all of
     // them before switching to writing.
@@ -94,7 +86,7 @@ void handle_write(Conn *conn) {
         conn->want_close = true;
         return;
     }
-    buf_consume(conn->outgoing, (size_t)n);
+    conn->outgoing.consume((size_t)n);
 
     if (conn->outgoing.empty()) {
         conn->want_read = true;
