@@ -41,12 +41,18 @@ static int connect_or_die() {
     return fd;
 }
 
+static bool server_alive() {
+    return waitpid(g_server, nullptr, WNOHANG) == 0;
+}
+
 static void start_server() {
     const char *bin = getenv("SERVER_BIN");
     if (!bin) {
         bin = "build/server";
     }
-    g_port = (uint16_t)(20000 + getpid() % 20000);
+    // Below the ephemeral range (32768 and up), so no outgoing connection
+    // can already be holding it.
+    g_port = (uint16_t)(10000 + getpid() % 20000);
     std::string port = std::to_string(g_port);
 
     g_server = fork();
@@ -54,7 +60,7 @@ static void start_server() {
         execl(bin, bin, port.c_str(), (char *)nullptr);
         _exit(127);
     }
-    for (int i = 0; i < 50; i++) {
+    for (int i = 0; i < 50 && server_alive(); i++) {
         int fd = try_connect();
         if (fd >= 0) {
             close(fd);
@@ -62,17 +68,13 @@ static void start_server() {
         }
         usleep(100 * 1000);
     }
-    fprintf(stderr, "server at %s did not start\n", bin);
+    fprintf(stderr, "server at %s did not start on port %u\n", bin, g_port);
     exit(1);
 }
 
 static void stop_server() {
     kill(g_server, SIGTERM);
     waitpid(g_server, nullptr, 0);
-}
-
-static bool server_alive() {
-    return waitpid(g_server, nullptr, WNOHANG) == 0;
 }
 
 static void test_set_get_del() {
