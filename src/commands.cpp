@@ -191,6 +191,12 @@ static void do_keys(Database &db, std::vector<std::string> &, Buffer &out) {
     out_end_arr(out, pos, walk.count);
 }
 
+// DBSIZE: number of keys. Like Redis, this is the size of the table, so
+// it still counts expired keys that have not been cleaned up yet.
+static void do_dbsize(Database &db, std::vector<std::string> &, Buffer &out) {
+    out_int(out, (int64_t)hm_size(&db.keys));
+}
+
 // Expiry commands. TTLs are in milliseconds, like PEXPIRE and PTTL in
 // Redis.
 
@@ -385,6 +391,7 @@ static const CommandSpec kCommands[] = {
     {"set", 3, do_set},
     {"del", 2, do_del},
     {"keys", 1, do_keys},
+    {"dbsize", 1, do_dbsize},
     {"zadd", 4, do_zadd},
     {"zrem", 3, do_zrem},
     {"zscore", 3, do_zscore},

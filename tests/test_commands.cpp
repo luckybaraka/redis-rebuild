@@ -409,6 +409,22 @@ static void test_expire_keys_in_batches() {
     CHECK(run(db, {"get", "keep"}).str == "v");
 }
 
+static void test_dbsize() {
+    Database db;
+    db.clock = fake_clock;
+    CHECK_EQ(run(db, {"dbsize"}).num, 0);
+    run(db, {"set", "a", "1"});
+    run(db, {"zadd", "z", "1", "m"});
+    CHECK_EQ(run(db, {"dbsize"}).num, 2);
+
+    // An expired key still counts until something deletes it.
+    run(db, {"pexpire", "a", "10"});
+    g_now += 10;
+    CHECK_EQ(run(db, {"dbsize"}).num, 2);
+    db_expire_keys(db, g_now, 100);
+    CHECK_EQ(run(db, {"dbsize"}).num, 1);
+}
+
 int main() {
     RUN(test_get_missing_key);
     RUN(test_set_then_get);
@@ -439,5 +455,6 @@ int main() {
     RUN(test_pexpire_replaces_ttl);
     RUN(test_sorted_sets_expire_too);
     RUN(test_expire_keys_in_batches);
+    RUN(test_dbsize);
     return check_summary();
 }
