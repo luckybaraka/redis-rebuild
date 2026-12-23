@@ -14,8 +14,9 @@ an output buffer. Clients talk to it with length-prefixed binary frames (a
 4-byte little-endian length, then the body, up to 32 MiB), and can pipeline
 any number of requests on one connection.
 
-Each request is a list of strings such as `set name lucky`. Each reply is a
-status code (OK, ERR, or NX for a missing key) followed by the data.
+Each request is a list of strings such as `set name lucky`. Each reply is
+one typed value (nil, error, string, integer, double or array) in a
+tag-length-value encoding.
 
 Keys live in a hand-written hash table that resizes a little at a time, so
 no single request pays for rehashing the whole keyspace. Inserting 2 million
@@ -32,8 +33,8 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 | 5-6 | Event loop with non-blocking IO | done |
 | 7 | Key-value server (GET, SET, DEL) | done |
 | 8 | Hash tables with progressive resizing | done |
-| 9 | Data serialization | next |
-| 10 | AVL tree | |
+| 9 | Data serialization | done |
+| 10 | AVL tree | next |
 | 11 | Sorted set | |
 | 12 | Timers and idle timeouts | |
 | 13 | TTL with a heap | |
@@ -51,8 +52,9 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 make
 ./build/server            # listens on port 1234, or pass a port
 ./build/client set name lucky
-./build/client get name   # lucky
-./build/client del name
+./build/client get name   # "lucky"
+./build/client keys       # 1) "name"
+./build/client del name   # (integer) 1
 ./build/client get name   # (nil)
 ./build/client -p 6000 get name   # talk to a server on another port
 ```
@@ -72,12 +74,14 @@ CI runs both with gcc and clang on every push.
 ```
 src/
   net.cpp        read_full / write_all, non-blocking sockets
-  protocol.cpp   framing, request and response encoding
+  protocol.cpp   framing, request parsing, response frames
+  serialize.cpp  typed reply values (nil, error, string, int, double, array)
   buffer.cpp     FIFO byte buffer for connection IO
   hashtable.cpp  intrusive hash table with progressive resizing
-  commands.cpp   GET, SET, DEL and the keyspace
+  commands.cpp   GET, SET, DEL, KEYS and the keyspace
   conn.cpp       per-connection state machine (read, parse, write)
   server.cpp     poll() event loop
+  format.cpp     redis-cli style rendering of replies
   client.cpp     command-line client, like a tiny redis-cli
 tests/
   check.h        small test helpers
