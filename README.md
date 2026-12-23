@@ -22,6 +22,10 @@ A key holds either a string or a sorted set. Sorted sets are a hash table and
 an AVL tree sharing the same nodes, so a member is found by name in O(1) and
 ranges, offsets and ranks by score take O(log n).
 
+Keys can expire. TTLs sit in a binary min-heap, and expired keys are removed
+two ways, as in Redis: any lookup that finds one deletes it, and the event loop
+deletes due keys in bounded batches so a mass expiry never stalls clients.
+
 Connections that do no IO for too long are closed. Every connection has the
 same timeout, so a plain linked list ordered by last activity is also ordered
 by expiry, and `poll()` sleeps exactly until the next one is due.
@@ -45,8 +49,8 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 | 10 | AVL tree | done |
 | 11 | Sorted set | done |
 | 12 | Timers and idle timeouts | done |
-| 13 | TTL with a heap | next |
-| 14 | Thread pool | |
+| 13 | TTL with a heap | done |
+| 14 | Thread pool | next |
 
 ## Requirements
 
@@ -69,6 +73,8 @@ make
 ./build/client zadd board 20 bob
 ./build/client zquery board 0 "" 0 10   # alice 10, bob 20 in order
 ./build/client zrank board bob          # (integer) 1
+./build/client pexpire name 60000       # expire in 60 s
+./build/client pttl name                # ms left, -1 no TTL, -2 no key
 ./build/client -p 6000 get name   # talk to a server on another port
 ```
 
@@ -93,7 +99,8 @@ src/
   hashtable.cpp  intrusive hash table with progressive resizing
   avl.cpp        intrusive AVL tree with subtree counts
   zset.cpp       sorted set: hash table and AVL tree over the same nodes
-  commands.cpp   GET SET DEL KEYS ZADD ZREM ZSCORE ZRANK ZQUERY
+  heap.cpp       binary min-heap for key expiry times
+  commands.cpp   GET SET DEL KEYS DBSIZE, Z* commands, PEXPIRE PTTL PERSIST
   conn.cpp       per-connection state machine and idle tracking
   list.h         intrusive doubly linked list
   clock.h        monotonic clock
