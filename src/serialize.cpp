@@ -1,5 +1,6 @@
 #include "serialize.h"
 
+#include <assert.h>
 #include <string.h>
 
 #include "protocol.h"
@@ -57,6 +58,18 @@ void out_err(Buffer &out, uint32_t code, const std::string &msg) {
 void out_arr(Buffer &out, uint32_t n) {
     append_u8(out, TAG_ARR);
     append_u32(out, n);
+}
+
+size_t out_begin_arr(Buffer &out) {
+    append_u8(out, TAG_ARR);
+    size_t pos = out.size();
+    append_u32(out, 0);
+    return pos;
+}
+
+void out_end_arr(Buffer &out, size_t pos, uint32_t n) {
+    assert(out.data()[pos - 1] == TAG_ARR);
+    put_u32_le(out.data() + pos, n);
 }
 
 // Decoding. cur moves forward through [cur, end) as values are read.

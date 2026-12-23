@@ -41,6 +41,10 @@ void out_dbl(Buffer &out, double v);
 void out_err(Buffer &out, uint32_t code, const std::string &msg);
 // Start an array of n values. The caller writes the n values next.
 void out_arr(Buffer &out, uint32_t n);
+// For arrays whose length is only known at the end: out_begin_arr writes
+// a placeholder count and returns its position, out_end_arr fills it in.
+size_t out_begin_arr(Buffer &out);
+void out_end_arr(Buffer &out, size_t pos, uint32_t n);
 
 // A decoded value. Which fields are meaningful depends on tag.
 struct Value {

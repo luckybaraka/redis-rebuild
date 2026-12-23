@@ -105,6 +105,29 @@ static void test_nested_arrays() {
     CHECK(v.items[2].items.empty());
 }
 
+// Count filled in after the items, with something already in the buffer
+// ahead of the array.
+static void test_array_with_late_count() {
+    Buffer b;
+    out_str(b, "before");
+    size_t start = b.size();
+    size_t pos = out_begin_arr(b);
+    out_int(b, 1);
+    out_int(b, 2);
+    out_end_arr(b, pos, 2);
+
+    Value v;
+    CHECK_EQ(parse_value(b.data() + start, b.size() - start, v), 0);
+    CHECK_EQ(v.items.size(), 2u);
+    CHECK_EQ(v.items[1].num, 2);
+
+    Buffer same;
+    out_arr(same, 2);
+    out_int(same, 1);
+    out_int(same, 2);
+    CHECK(bytes(same) == bytes(b).substr(start));
+}
+
 static void test_rejects_every_truncation() {
     Buffer b;
     out_arr(b, 4);
@@ -180,6 +203,7 @@ int main() {
     RUN(test_doubles);
     RUN(test_error);
     RUN(test_nested_arrays);
+    RUN(test_array_with_late_count);
     RUN(test_rejects_every_truncation);
     RUN(test_rejects_trailing_bytes);
     RUN(test_rejects_unknown_tag);
