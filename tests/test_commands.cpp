@@ -143,6 +143,17 @@ static void test_keys_during_resize() {
     CHECK(key_set(db) == want);
 }
 
+// KEYS over 33 one-MiB keys would be a 33 MiB reply, past the limit.
+static void test_keys_reply_too_big() {
+    Database db;
+    for (int i = 0; i < 33; i++) {
+        run(db, {"set", std::string(1 << 20, (char)('a' + i % 26)) + std::to_string(i), "v"});
+    }
+    Value v = run(db, {"keys"});
+    CHECK_EQ(v.tag, TAG_ERR);
+    CHECK_EQ(v.code, (uint32_t)ERR_TOO_BIG);
+}
+
 // Enough keys to go through many resizes, then delete half. ASan checks
 // nothing leaks and the destructor frees what is left.
 static void test_many_keys() {
@@ -181,6 +192,7 @@ int main() {
     RUN(test_keys_on_empty_db);
     RUN(test_keys_lists_every_key);
     RUN(test_keys_during_resize);
+    RUN(test_keys_reply_too_big);
     RUN(test_many_keys);
     return check_summary();
 }

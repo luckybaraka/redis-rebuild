@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "net.h"
+#include "serialize.h"
 
 int32_t send_frame(int fd, const char *data, size_t len) {
     if (len > kMaxMsg) {
@@ -100,5 +101,12 @@ size_t begin_response(Buffer &out) {
 
 void end_response(Buffer &out, size_t start) {
     size_t len = out.size() - start - kHeaderSize;
+    if (len > kMaxMsg) {
+        // The client would refuse a frame this big. Swap the reply for an
+        // error so the connection stays usable.
+        out.truncate(start + kHeaderSize);
+        out_err(out, ERR_TOO_BIG, "response is too big");
+        len = out.size() - start - kHeaderSize;
+    }
     put_u32_le(out.data() + start, (uint32_t)len);
 }

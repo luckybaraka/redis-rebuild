@@ -10,6 +10,7 @@
 #include "check.h"
 #include "net.h"
 #include "protocol.h"
+#include "serialize.h"
 
 struct Pair {
     int a;
@@ -234,6 +235,31 @@ static void test_parse_request_random_input() {
     }
 }
 
+// A reply bigger than the limit becomes an error frame, and whatever was
+// queued before it is left alone.
+static void test_oversized_response_becomes_error() {
+    Buffer out;
+    size_t first = begin_response(out);
+    out_str(out, "earlier reply");
+    end_response(out, first);
+    size_t kept = out.size();
+
+    size_t start = begin_response(out);
+    std::string huge(kMaxMsg, 'x');
+    out_str(out, huge);  // tag and length push it over the limit
+    end_response(out, start);
+
+    uint32_t len = get_u32_le(out.data() + start);
+    CHECK_EQ(start + kHeaderSize + len, out.size());
+    Value v;
+    CHECK_EQ(parse_value(out.data() + start + kHeaderSize, len, v), 0);
+    CHECK_EQ(v.tag, TAG_ERR);
+    CHECK_EQ(v.code, (uint32_t)ERR_TOO_BIG);
+
+    CHECK_EQ(parse_value(out.data() + kHeaderSize, kept - kHeaderSize, v), 0);
+    CHECK(v.str == "earlier reply");
+}
+
 int main() {
     RUN(test_round_trip);
     RUN(test_empty_message);
@@ -254,5 +280,6 @@ int main() {
     RUN(test_parse_request_random_input);
     RUN(test_response_frame_layout);
     RUN(test_responses_back_to_back);
+    RUN(test_oversized_response_becomes_error);
     return check_summary();
 }

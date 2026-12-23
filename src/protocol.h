@@ -60,5 +60,6 @@ void encode_request(const std::vector<std::string> &cmd, std::string &out);
 // begin_response reserves the frame length and returns where the frame
 // starts. Write the value straight into out, then call end_response to
 // fill in the length. Writing in place means reply data is copied once.
+// A reply over kMaxMsg is replaced with an ERR_TOO_BIG error.
 size_t begin_response(Buffer &out);
 void end_response(Buffer &out, size_t start);
