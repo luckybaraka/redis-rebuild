@@ -243,6 +243,54 @@ static void test_str_hash_spreads_similar_keys() {
     CHECK(used.size() > 32);  // a uniform hash fills about 40 of 64
 }
 
+static bool collect_key(HNode *node, void *arg) {
+    ((std::set<int> *)arg)->insert(container_of(node, Item, node)->key);
+    return true;
+}
+
+static bool free_item(HNode *node, void *) {
+    delete container_of(node, Item, node);
+    return true;
+}
+
+// foreach has to cover both tables while a resize is in progress, and
+// must allow the callback to free the node (used for teardown).
+static void test_foreach_visits_everything() {
+    HMap m;
+    std::set<int> want;
+    int k = 0;
+    while (!(m.older.tab && m.older.size > kRehashingWork)) {
+        hm_insert(&m, &make_item(k)->node);
+        want.insert(k++);
+    }
+    std::set<int> seen;
+    hm_foreach(&m, collect_key, &seen);
+    CHECK(seen == want);
+
+    hm_foreach(&m, free_item, nullptr);  // ASan reports any leak or double free
+    hm_clear(&m);
+}
+
+static bool stop_after_three(HNode *, void *arg) {
+    return ++*(int *)arg < 3;
+}
+
+static void test_foreach_stops_early() {
+    HMap m;
+    std::vector<Item *> items;
+    for (int k = 0; k < 10; k++) {
+        items.push_back(make_item(k));
+        hm_insert(&m, &items.back()->node);
+    }
+    int calls = 0;
+    hm_foreach(&m, stop_after_three, &calls);
+    CHECK_EQ(calls, 3);
+    for (Item *it : items) {
+        delete it;
+    }
+    hm_clear(&m);
+}
+
 int main() {
     RUN(test_empty_map);
     RUN(test_insert_lookup_delete);
@@ -251,6 +299,8 @@ int main() {
     RUN(test_grows_progressively);
     RUN(test_resize_work_is_bounded);
     RUN(test_delete_during_resize);
+    RUN(test_foreach_visits_everything);
+    RUN(test_foreach_stops_early);
     RUN(test_str_hash_known_values);
     RUN(test_str_hash_spreads_similar_keys);
     return check_summary();

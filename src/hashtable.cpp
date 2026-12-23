@@ -112,6 +112,26 @@ size_t hm_size(HMap *hmap) {
     return hmap->newer.size + hmap->older.size;
 }
 
+static bool h_foreach(HTab *htab, bool (*f)(HNode *, void *), void *arg) {
+    for (size_t i = 0; htab->tab && i <= htab->mask; i++) {
+        HNode *node = htab->tab[i];
+        while (node) {
+            HNode *next = node->next;  // read first, f may free node
+            if (!f(node, arg)) {
+                return false;
+            }
+            node = next;
+        }
+    }
+    return true;
+}
+
+void hm_foreach(HMap *hmap, bool (*f)(HNode *, void *), void *arg) {
+    if (h_foreach(&hmap->newer, f, arg)) {
+        h_foreach(&hmap->older, f, arg);
+    }
+}
+
 void hm_clear(HMap *hmap) {
     free(hmap->newer.tab);
     free(hmap->older.tab);

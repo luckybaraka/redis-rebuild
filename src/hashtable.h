@@ -41,6 +41,9 @@ void hm_insert(HMap *hmap, HNode *node);
 // Unlink and return the matching node, or nullptr. The caller frees it.
 HNode *hm_delete(HMap *hmap, HNode *key, HNodeEq eq);
 size_t hm_size(HMap *hmap);
+// Call f on every node until it returns false. f may free the node it is
+// given, but must not insert or delete through the map.
+void hm_foreach(HMap *hmap, bool (*f)(HNode *, void *), void *arg);
 // Free the table arrays. Nodes are not touched.
 void hm_clear(HMap *hmap);
 
