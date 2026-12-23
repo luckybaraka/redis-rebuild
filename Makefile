@@ -24,7 +24,7 @@ $(BUILD)/client: $(BUILD)/client.o $(LIB_OBJS)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf build build-asan
 
 # Tests
 
@@ -37,6 +37,12 @@ unit: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
 
 integration: all
-	./tests/integration.sh
+	BIN=$(BUILD) ./tests/integration.sh
 
 test: unit integration
+
+# Same tests, built with AddressSanitizer and UBSan in a separate folder.
+asan:
+	$(MAKE) test BUILD=build-asan \
+		CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
+		LDFLAGS="-fsanitize=address,undefined"
