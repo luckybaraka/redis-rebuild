@@ -59,8 +59,10 @@ tsan:
 		echo "== $$t"; SERVER_BIN=build-tsan/server setarch "$$(uname -m)" -R ./$$t || exit 1; done
 
 # Benchmarks are not part of the test suite. Run them by hand.
-bench: $(BUILD)/resize_latency
-	./$(BUILD)/resize_latency
+BENCHES := $(patsubst bench/%.cpp,$(BUILD)/%,$(wildcard bench/*.cpp))
 
-$(BUILD)/resize_latency: bench/resize_latency.cpp $(LIB_OBJS) | $(BUILD)
+bench: $(BENCHES)
+	@for b in $(BENCHES); do echo "== $$b"; ./$$b || exit 1; done
+
+$(BENCHES): $(BUILD)/%: bench/%.cpp $(LIB_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -Isrc $< $(LIB_OBJS) -o $@ $(LDFLAGS)
