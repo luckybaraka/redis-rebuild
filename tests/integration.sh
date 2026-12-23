@@ -51,9 +51,19 @@ expect "empty value is a string, not nil" '""' "$(cli set blank '' >/dev/null; c
 expect "del returns the count" "(integer) 1" "$(cli del name)"
 expect "del of a missing key" "(integer) 0" "$(cli del name)"
 expect "get after del" "(nil)" "$(cli get name)"
-# KEYS order is up to the hash table, so compare the sorted names.
+# KEYS order is up to the hash table, so compare the sorted names. Runs
+# before the sorted set checks below add more keys.
 expect "keys" $'"blank"\n"greeting"\n"raw"' "$(cli keys | sed 's/^[0-9]*) //' | sort)"
 expect "keys after del" $'1) "greeting"' "$(cli del raw >/dev/null; cli del blank >/dev/null; cli keys)"
+expect "zadd new member" "(integer) 1" "$(cli zadd board 10 alice)"
+expect "zadd update" "(integer) 0" "$(cli zadd board 15 alice >/dev/null; cli zadd board 10 alice)"
+expect "zscore" "(double) 10" "$(cli zadd board 20 bob >/dev/null; cli zscore board alice)"
+expect "zquery" $'1) "alice"\n2) (double) 10\n3) "bob"\n4) (double) 20' \
+    "$(cli zquery board 0 '' 0 10)"
+expect "zquery with offset and limit" $'1) "bob"\n2) (double) 20' "$(cli zquery board 0 '' 1 1)"
+expect "zrem" "(integer) 1" "$(cli zrem board alice)"
+expect "get on a sorted set" "(error) key holds the wrong kind of value" "$(cli get board)"
+expect "bad score" "(error) score is not a valid number" "$(cli zadd board ten carol)"
 expect "unknown command" "(error) unknown command 'ping'" "$(cli ping)"
 expect "wrong arity" "(error) wrong number of arguments for 'get'" "$(cli get a b)"
 expect "client exits non-zero on error" "1" \

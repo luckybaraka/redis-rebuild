@@ -31,6 +31,7 @@ enum : uint32_t {
     ERR_UNKNOWN = 1,  // unknown command
     ERR_TOO_BIG = 2,  // reply would exceed the message limit
     ERR_BAD_ARG = 3,  // wrong number or kind of arguments
+    ERR_BAD_TYP = 4,  // command used on a key holding the wrong type
 };
 
 void out_nil(Buffer &out);

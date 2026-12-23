@@ -1,5 +1,6 @@
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -178,6 +179,106 @@ static void test_many_keys() {
     CHECK(run(db, {"get", "key:1"}).str == "2");
 }
 
+// Sorted sets.
+
+static void test_zadd_and_zscore() {
+    Database db;
+    Value v = run(db, {"zadd", "board", "1.5", "alice"});
+    CHECK_EQ(v.tag, TAG_INT);
+    CHECK_EQ(v.num, 1);
+    CHECK_EQ(run(db, {"zadd", "board", "2", "alice"}).num, 0);  // update, not add
+
+    v = run(db, {"zscore", "board", "alice"});
+    CHECK_EQ(v.tag, TAG_DBL);
+    CHECK(v.dbl == 2);
+    CHECK_EQ(run(db, {"zscore", "board", "bob"}).tag, TAG_NIL);
+    CHECK_EQ(run(db, {"zscore", "missing", "bob"}).tag, TAG_NIL);
+}
+
+static void test_zadd_rejects_bad_scores() {
+    Database db;
+    for (const char *bad : {"", "abc", "1.5x", "nan", " "}) {
+        Value v = run(db, {"zadd", "z", bad, "m"});
+        CHECK_EQ(v.tag, TAG_ERR);
+        CHECK_EQ(v.code, (uint32_t)ERR_BAD_ARG);
+    }
+    CHECK_EQ(hm_size(&db.keys), 0u);  // nothing created on error
+    CHECK_EQ(run(db, {"zadd", "z", "-1e3", "m"}).num, 1);
+    CHECK_EQ(run(db, {"zadd", "z", "inf", "n"}).num, 1);
+}
+
+static void test_zrem() {
+    Database db;
+    run(db, {"zadd", "z", "1", "a"});
+    run(db, {"zadd", "z", "2", "b"});
+    CHECK_EQ(run(db, {"zrem", "z", "a"}).num, 1);
+    CHECK_EQ(run(db, {"zrem", "z", "a"}).num, 0);
+    CHECK_EQ(run(db, {"zrem", "missing", "a"}).num, 0);
+    CHECK_EQ(run(db, {"zscore", "z", "b"}).dbl, 2);
+}
+
+// Removing the last member deletes the key, as in Redis.
+static void test_empty_zset_is_deleted() {
+    Database db;
+    run(db, {"zadd", "z", "1", "a"});
+    run(db, {"zrem", "z", "a"});
+    CHECK_EQ(hm_size(&db.keys), 0u);
+    CHECK(run(db, {"keys"}).items.empty());
+}
+
+// Wrong-type access is an error, except SET, which replaces anything.
+static void test_type_errors() {
+    Database db;
+    run(db, {"set", "s", "text"});
+    run(db, {"zadd", "z", "1", "a"});
+
+    Value v = run(db, {"zadd", "s", "1", "a"});
+    CHECK_EQ(v.tag, TAG_ERR);
+    CHECK_EQ(v.code, (uint32_t)ERR_BAD_TYP);
+    CHECK_EQ(run(db, {"zscore", "s", "a"}).code, (uint32_t)ERR_BAD_TYP);
+    CHECK_EQ(run(db, {"zrem", "s", "a"}).code, (uint32_t)ERR_BAD_TYP);
+    CHECK_EQ(run(db, {"zquery", "s", "0", "", "0", "10"}).code, (uint32_t)ERR_BAD_TYP);
+    CHECK_EQ(run(db, {"get", "z"}).code, (uint32_t)ERR_BAD_TYP);
+    CHECK(run(db, {"get", "s"}).str == "text");  // untouched by the failed zadd
+
+    run(db, {"set", "z", "now a string"});
+    CHECK(run(db, {"get", "z"}).str == "now a string");
+    CHECK_EQ(run(db, {"del", "s"}).num, 1);
+}
+
+// Pull name/score pairs out of a ZQUERY reply.
+static std::vector<std::pair<std::string, double>> pairs(const Value &v) {
+    std::vector<std::pair<std::string, double>> out;
+    CHECK_EQ(v.tag, TAG_ARR);
+    CHECK_EQ(v.items.size() % 2, 0u);
+    for (size_t i = 0; i + 1 < v.items.size(); i += 2) {
+        out.push_back({v.items[i].str, v.items[i + 1].dbl});
+    }
+    return out;
+}
+
+static void test_zquery() {
+    Database db;
+    run(db, {"zadd", "z", "1", "a"});
+    run(db, {"zadd", "z", "2", "b"});
+    run(db, {"zadd", "z", "2", "c"});
+    run(db, {"zadd", "z", "3", "d"});
+    typedef std::vector<std::pair<std::string, double>> Pairs;
+
+    CHECK(pairs(run(db, {"zquery", "z", "0", "", "0", "10"})) ==
+          (Pairs{{"a", 1}, {"b", 2}, {"c", 2}, {"d", 3}}));
+    CHECK(pairs(run(db, {"zquery", "z", "2", "", "0", "2"})) == (Pairs{{"b", 2}, {"c", 2}}));
+    CHECK(pairs(run(db, {"zquery", "z", "2", "b", "1", "10"})) == (Pairs{{"c", 2}, {"d", 3}}));
+    CHECK(pairs(run(db, {"zquery", "z", "2", "", "-1", "1"})) == (Pairs{{"a", 1}}));
+    CHECK(pairs(run(db, {"zquery", "z", "9", "", "0", "10"})).empty());
+    CHECK(pairs(run(db, {"zquery", "z", "0", "", "0", "0"})).empty());
+    CHECK(pairs(run(db, {"zquery", "z", "0", "", "99", "10"})).empty());
+    CHECK(pairs(run(db, {"zquery", "missing", "0", "", "0", "10"})).empty());
+
+    CHECK_EQ(run(db, {"zquery", "z", "x", "", "0", "10"}).code, (uint32_t)ERR_BAD_ARG);
+    CHECK_EQ(run(db, {"zquery", "z", "0", "", "0", "ten"}).code, (uint32_t)ERR_BAD_ARG);
+}
+
 int main() {
     RUN(test_get_missing_key);
     RUN(test_set_then_get);
@@ -194,5 +295,11 @@ int main() {
     RUN(test_keys_during_resize);
     RUN(test_keys_reply_too_big);
     RUN(test_many_keys);
+    RUN(test_zadd_and_zscore);
+    RUN(test_zadd_rejects_bad_scores);
+    RUN(test_zrem);
+    RUN(test_empty_zset_is_deleted);
+    RUN(test_type_errors);
+    RUN(test_zquery);
     return check_summary();
 }
