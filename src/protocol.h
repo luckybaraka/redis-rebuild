@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "buffer.h"
+
 // Wire format: a 4-byte little-endian length followed by that many bytes.
 //
 //   +-----+------+-----+------+---
@@ -53,3 +55,26 @@ int32_t parse_request(const uint8_t *data, size_t size, std::vector<std::string>
 
 // Append the request body for cmd to out.
 void encode_request(const std::vector<std::string> &cmd, std::string &out);
+
+// A response body is a 4-byte status followed by the data.
+//
+//   +--------+---------+
+//   | status | data... |
+//   +--------+---------+
+//      4B
+enum : uint32_t {
+    RES_OK = 0,
+    RES_ERR = 1,  // data holds an error message
+    RES_NX = 2,   // key not found
+};
+
+// Build a response frame directly in out, so reply data is copied once.
+// begin_response reserves the frame length, writes the status and returns
+// where the frame starts. Append the data, then call end_response to fill
+// in the length.
+size_t begin_response(Buffer &out, uint32_t status);
+void end_response(Buffer &out, size_t start);
+
+// Split a response body into its status and data. Returns -1 if it is
+// shorter than the status field.
+int32_t parse_response(const std::string &body, uint32_t &status, std::string &data);

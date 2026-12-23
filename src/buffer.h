@@ -19,6 +19,7 @@ public:
     void consume(size_t n);
 
     const uint8_t *data() const { return storage_.data() + head_; }
+    uint8_t *data() { return storage_.data() + head_; }
     size_t size() const { return tail_ - head_; }
     bool empty() const { return head_ == tail_; }
 

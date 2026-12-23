@@ -174,6 +174,49 @@ static void test_request_rejects_huge_string_length() {
     CHECK_EQ(parse_request(body, 8, cmd), -1);
 }
 
+static void test_response_frame_layout() {
+    Buffer out;
+    size_t start = begin_response(out, RES_OK);
+    out.append((const uint8_t *)"abc", 3);
+    end_response(out, start);
+
+    const char want[] = "\x07\0\0\0" "\0\0\0\0" "abc";  // len = status + data
+    CHECK(std::string((const char *)out.data(), out.size()) ==
+          std::string(want, sizeof(want) - 1));
+}
+
+// Responses are appended after whatever is already queued, and each
+// length covers only its own frame.
+static void test_responses_back_to_back() {
+    Buffer out;
+    size_t a = begin_response(out, RES_NX);
+    end_response(out, a);
+    size_t b = begin_response(out, RES_ERR);
+    out.append((const uint8_t *)"oops", 4);
+    end_response(out, b);
+
+    Pair p;
+    write_all(p.a, (const char *)out.data(), out.size());
+
+    std::string body, data;
+    uint32_t status = 99;
+    CHECK_EQ(recv_frame(p.b, body), 0);
+    CHECK_EQ(parse_response(body, status, data), 0);
+    CHECK_EQ(status, (uint32_t)RES_NX);
+    CHECK(data.empty());
+
+    CHECK_EQ(recv_frame(p.b, body), 0);
+    CHECK_EQ(parse_response(body, status, data), 0);
+    CHECK_EQ(status, (uint32_t)RES_ERR);
+    CHECK(data == "oops");
+}
+
+static void test_parse_response_rejects_short_body() {
+    uint32_t status;
+    std::string data;
+    CHECK_EQ(parse_response(std::string("\0\0\0", 3), status, data), -1);
+}
+
 int main() {
     RUN(test_round_trip);
     RUN(test_empty_message);
@@ -191,5 +234,8 @@ int main() {
     RUN(test_request_rejects_trailing_bytes);
     RUN(test_request_rejects_too_many_args);
     RUN(test_request_rejects_huge_string_length);
+    RUN(test_response_frame_layout);
+    RUN(test_responses_back_to_back);
+    RUN(test_parse_response_rejects_short_body);
     return check_summary();
 }
