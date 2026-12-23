@@ -1,0 +1,166 @@
+// End-to-end tests against the real server binary. The binary path comes
+// from SERVER_BIN, set by the Makefile.
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <string>
+#include <vector>
+
+#include "check.h"
+#include "net.h"
+#include "protocol.h"
+
+static uint16_t g_port = 0;
+static pid_t g_server = -1;
+
+static int try_connect() {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(g_port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int connect_or_die() {
+    int fd = try_connect();
+    if (fd < 0) {
+        die("connect");
+    }
+    return fd;
+}
+
+static void start_server() {
+    const char *bin = getenv("SERVER_BIN");
+    if (!bin) {
+        bin = "build/server";
+    }
+    g_port = (uint16_t)(20000 + getpid() % 20000);
+    std::string port = std::to_string(g_port);
+
+    g_server = fork();
+    if (g_server == 0) {
+        execl(bin, bin, port.c_str(), (char *)nullptr);
+        _exit(127);
+    }
+    for (int i = 0; i < 50; i++) {
+        int fd = try_connect();
+        if (fd >= 0) {
+            close(fd);
+            return;
+        }
+        usleep(100 * 1000);
+    }
+    fprintf(stderr, "server at %s did not start\n", bin);
+    exit(1);
+}
+
+static void stop_server() {
+    kill(g_server, SIGTERM);
+    waitpid(g_server, nullptr, 0);
+}
+
+static bool server_alive() {
+    return waitpid(g_server, nullptr, WNOHANG) == 0;
+}
+
+// Small, huge, small in one pipeline. The huge one is bigger than any
+// socket buffer, so the server needs many loop passes to read it and
+// many more to write the echo back.
+static void test_large_message_in_pipeline() {
+    int fd = connect_or_die();
+    std::string big(16 << 20, '\0');
+    for (size_t i = 0; i < big.size(); i++) {
+        big[i] = (char)('a' + i % 26);
+    }
+
+    CHECK_EQ(send_frame(fd, "first", 5), 0);
+    CHECK_EQ(send_frame(fd, big.data(), big.size()), 0);
+    CHECK_EQ(send_frame(fd, "last", 4), 0);
+
+    std::string reply;
+    CHECK_EQ(recv_frame(fd, reply), 0);
+    CHECK(reply == "first");
+    CHECK_EQ(recv_frame(fd, reply), 0);
+    CHECK(reply == big);
+    CHECK_EQ(recv_frame(fd, reply), 0);
+    CHECK(reply == "last");
+    close(fd);
+}
+
+// Open many connections, then talk to them in an interleaved order. A
+// server that handled one client at a time would never get past the
+// first.
+static void test_many_clients_at_once() {
+    const int n = 100;
+    std::vector<int> fds;
+    for (int i = 0; i < n; i++) {
+        fds.push_back(connect_or_die());
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        std::string m = "client-" + std::to_string(i);
+        CHECK_EQ(send_frame(fds[i], m.data(), m.size()), 0);
+    }
+    for (int i = 0; i < n; i++) {
+        std::string reply;
+        CHECK_EQ(recv_frame(fds[i], reply), 0);
+        CHECK(reply == "client-" + std::to_string(i));
+        close(fds[i]);
+    }
+}
+
+static void test_oversized_request_closes_connection() {
+    int fd = connect_or_die();
+    uint8_t header[4];
+    put_u32_le(header, kMaxMsg + 1);
+    write_all(fd, (const char *)header, 4);
+
+    std::string reply;
+    CHECK_EQ(recv_frame(fd, reply), -1);
+    CHECK_EQ(errno, 0);  // closed by the server, not a socket error
+    close(fd);
+    CHECK(server_alive());
+}
+
+// A client that leaves halfway through a big request must not disturb
+// anyone else.
+static void test_client_leaving_mid_request() {
+    int fd = connect_or_die();
+    uint8_t header[4];
+    put_u32_le(header, 1 << 20);
+    write_all(fd, (const char *)header, 4);
+    std::string half(512 << 10, 'x');
+    write_all(fd, half.data(), half.size());
+    close(fd);
+
+    int other = connect_or_die();
+    std::string reply;
+    CHECK_EQ(send_frame(other, "still here", 10), 0);
+    CHECK_EQ(recv_frame(other, reply), 0);
+    CHECK(reply == "still here");
+    close(other);
+    CHECK(server_alive());
+}
+
+int main() {
+    signal(SIGPIPE, SIG_IGN);
+    alarm(60);  // fail loudly rather than hang if the server deadlocks
+
+    start_server();
+    RUN(test_large_message_in_pipeline);
+    RUN(test_many_clients_at_once);
+    RUN(test_oversized_request_closes_connection);
+    RUN(test_client_leaving_mid_request);
+    stop_server();
+    return check_summary();
+}
