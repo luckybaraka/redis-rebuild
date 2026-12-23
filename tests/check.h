@@ -5,8 +5,11 @@
 #include <stdio.h>
 #include <string.h>
 
-static int g_failures = 0;
-static int g_checks = 0;
+#include <atomic>
+
+// Atomic because some tests check results from a helper thread.
+static std::atomic<int> g_failures(0);
+static std::atomic<int> g_checks(0);
 
 #define CHECK(cond)                                                        \
     do {                                                                   \
@@ -21,13 +24,13 @@ static int g_checks = 0;
 
 #define RUN(test)                          \
     do {                                   \
-        int before = g_failures;           \
+        int before = g_failures.load();    \
         test();                            \
         fprintf(stderr, "%s %s\n",         \
                 g_failures == before ? "ok  " : "FAIL", #test); \
     } while (0)
 
 static inline int check_summary() {
-    fprintf(stderr, "%d checks, %d failed\n", g_checks, g_failures);
+    fprintf(stderr, "%d checks, %d failed\n", g_checks.load(), g_failures.load());
     return g_failures == 0 ? 0 : 1;
 }
