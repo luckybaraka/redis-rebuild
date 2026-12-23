@@ -10,10 +10,15 @@
 
 #include <vector>
 
+#include "clock.h"
 #include "conn.h"
 #include "net.h"
 
 static const uint16_t kDefaultPort = 1234;
+// Close connections that have done no IO for this long. Redis leaves this
+// off by default; a finite default here keeps abandoned and half-open
+// connections from piling up.
+static const uint64_t kDefaultIdleTimeoutMs = 5 * 60 * 1000;
 
 static int open_listener(uint16_t port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -51,10 +56,32 @@ static uint16_t bound_port(int fd) {
     return ntohs(addr.sin_port);
 }
 
-// Usage: server [port]. Port 0 picks any free port; the one chosen is
-// printed on stderr, which is how the tests find it.
+static void usage() {
+    fprintf(stderr, "usage: server [-i idle_timeout_ms] [port]\n"
+                    "  port 0 picks any free port (printed on stderr)\n"
+                    "  -i 0 disables the idle timeout\n");
+    exit(2);
+}
+
+// Close a connection and forget it: socket, fd table slot, idle list.
+static void conn_destroy(std::vector<Conn *> &fd2conn, Conn *conn) {
+    close(conn->fd);
+    fd2conn[conn->fd] = nullptr;
+    dlist_detach(&conn->idle_node);
+    delete conn;
+}
+
 int main(int argc, char **argv) {
-    uint16_t port = argc > 1 ? (uint16_t)atoi(argv[1]) : kDefaultPort;
+    uint64_t idle_timeout_ms = kDefaultIdleTimeoutMs;
+    int opt;
+    while ((opt = getopt(argc, argv, "i:")) != -1) {
+        if (opt == 'i') {
+            idle_timeout_ms = strtoull(optarg, nullptr, 10);
+        } else {
+            usage();
+        }
+    }
+    uint16_t port = optind < argc ? (uint16_t)atoi(argv[optind]) : kDefaultPort;
 
     // A client that disconnects mid-reply should end its connection, not
     // the whole process.
@@ -68,6 +95,7 @@ int main(int argc, char **argv) {
     std::vector<Conn *> fd2conn;
     Database db;
     std::vector<struct pollfd> poll_args;
+    DList idle_list;  // every connection, least recently active first
 
     while (true) {
         // Rebuild the poll list from each connection's intent. The listener
@@ -88,13 +116,20 @@ int main(int argc, char **argv) {
             poll_args.push_back(pfd);
         }
 
-        int rv = poll(poll_args.data(), (nfds_t)poll_args.size(), -1);
+        // Sleep until there is IO or the oldest connection's idle time
+        // runs out, whichever comes first.
+        int wait_ms = -1;
+        if (idle_timeout_ms > 0) {
+            wait_ms = idle_wait_ms(&idle_list, monotonic_ms(), idle_timeout_ms);
+        }
+        int rv = poll(poll_args.data(), (nfds_t)poll_args.size(), wait_ms);
         if (rv < 0 && errno == EINTR) {
             continue;
         }
         if (rv < 0) {
             die("poll");
         }
+        uint64_t now = monotonic_ms();
 
         if (poll_args[0].revents) {
             if (Conn *conn = handle_accept(listen_fd, &db)) {
@@ -102,6 +137,7 @@ int main(int argc, char **argv) {
                     fd2conn.resize(conn->fd + 1);
                 }
                 fd2conn[conn->fd] = conn;
+                idle_touch(&idle_list, conn, now);
             }
         }
 
@@ -111,6 +147,7 @@ int main(int argc, char **argv) {
                 continue;
             }
             Conn *conn = fd2conn[poll_args[i].fd];
+            idle_touch(&idle_list, conn, now);
             if (ready & POLLIN) {
                 handle_read(conn);
             }
@@ -118,10 +155,19 @@ int main(int argc, char **argv) {
                 handle_write(conn);
             }
             if ((ready & POLLERR) || conn->want_close) {
-                close(conn->fd);
-                fd2conn[conn->fd] = nullptr;
-                delete conn;
+                conn_destroy(fd2conn, conn);
             }
+        }
+
+        // The idle list is ordered by expiry, so stop at the first
+        // connection that still has time left.
+        while (idle_timeout_ms > 0) {
+            Conn *conn = idle_expired(&idle_list, now, idle_timeout_ms);
+            if (!conn) {
+                break;
+            }
+            fprintf(stderr, "closing idle connection (fd %d)\n", conn->fd);
+            conn_destroy(fd2conn, conn);
         }
     }
 }
