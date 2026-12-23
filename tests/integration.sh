@@ -65,6 +65,13 @@ expect "zrank" "(integer) 1" "$(cli zrank board bob)"
 expect "zrem" "(integer) 1" "$(cli zrem board alice)"
 expect "get on a sorted set" "(error) key holds the wrong kind of value" "$(cli get board)"
 expect "bad score" "(error) score is not a valid number" "$(cli zadd board ten carol)"
+expect "pttl without ttl" "(integer) -1" "$(cli set session abc >/dev/null; cli pttl session)"
+expect "pexpire" "(integer) 1" "$(cli pexpire session 60000)"
+expect "pttl counts down" "yes" \
+    "$(t=$(cli pttl session | awk '{print $2}'); [[ $t -gt 59000 && $t -le 60000 ]] && echo yes)"
+expect "persist" "(integer) 1" "$(cli persist session)"
+expect "pttl on missing key" "(integer) -2" "$(cli pttl nothing)"
+expect "key expires" "(nil)" "$(cli pexpire session 50 >/dev/null; sleep 0.2; cli get session)"
 expect "unknown command" "(error) unknown command 'ping'" "$(cli ping)"
 expect "wrong arity" "(error) wrong number of arguments for 'get'" "$(cli get a b)"
 expect "client exits non-zero on error" "1" \
