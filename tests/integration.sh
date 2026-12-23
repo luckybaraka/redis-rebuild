@@ -36,9 +36,9 @@ expect "pipelined requests on one connection" \
     $'server says: a\nserver says: b\nserver says: c' \
     "$("$BIN/client" "$PORT" a b c)"
 
-# A header that claims 1 MiB must be refused without taking the server down.
+# A header claiming about 2 GiB must be refused without taking the server down.
 exec 3<>"/dev/tcp/127.0.0.1/$PORT"
-printf '\x00\x00\x10\x00' >&3
+printf '\xff\xff\xff\x7f' >&3
 exec 3>&-
 expect "server survives an oversized header" "server says: still-there" \
     "$("$BIN/client" "$PORT" still-there)"
@@ -56,9 +56,6 @@ exec 4<>"/dev/tcp/127.0.0.1/$PORT"
 expect "idle client does not block others" "server says: hi" \
     "$(timeout 2 "$BIN/client" "$PORT" hi)"
 exec 4>&-
-
-expect "client rejects an oversized message" "1" \
-    "$("$BIN/client" "$PORT" "$(head -c 4097 /dev/zero | tr '\0' x)" >/dev/null 2>&1; echo $?)"
 
 echo "integration: $failures failed"
 exit $((failures > 0))

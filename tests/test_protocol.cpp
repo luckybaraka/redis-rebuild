@@ -3,6 +3,7 @@
 #include <unistd.h>
 
 #include <string>
+#include <thread>
 
 #include "check.h"
 #include "net.h"
@@ -58,8 +59,10 @@ static void test_max_size_accepted() {
     Pair p;
     std::string body(kMaxMsg, 'z');
     std::string got;
+    // Far bigger than the socket buffer, so the reader has to run alongside.
+    std::thread reader([&] { CHECK_EQ(recv_frame(p.b, got), 0); });
     CHECK_EQ(send_frame(p.a, body.data(), body.size()), 0);
-    CHECK_EQ(recv_frame(p.b, got), 0);
+    reader.join();
     CHECK(got == body);
 }
 
@@ -71,8 +74,9 @@ static void test_send_rejects_oversized() {
 
 static void test_recv_rejects_oversized_header() {
     Pair p;
-    const char header[4] = {0x01, 0x10, 0x00, 0x00};  // 4097
-    write_all(p.a, header, 4);
+    uint8_t header[4];
+    put_u32_le(header, kMaxMsg + 1);
+    write_all(p.a, (const char *)header, 4);
     std::string got;
     CHECK_EQ(recv_frame(p.b, got), -1);
 }

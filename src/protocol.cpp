@@ -2,17 +2,20 @@
 
 #include <string.h>
 
+#include <vector>
+
 #include "net.h"
 
 int32_t send_frame(int fd, const char *data, size_t len) {
     if (len > kMaxMsg) {
         return -1;
     }
-    // One buffer, one write_all, so the header and body leave together.
-    char wbuf[kHeaderSize + kMaxMsg];
-    put_u32_le((uint8_t *)wbuf, (uint32_t)len);
-    memcpy(wbuf + kHeaderSize, data, len);
-    return write_all(fd, wbuf, kHeaderSize + len);
+    // Header and body go out in one write. Sending a 4-byte header on its
+    // own can stall on Nagle's algorithm waiting for an ACK.
+    std::vector<char> wbuf(kHeaderSize + len);
+    put_u32_le((uint8_t *)wbuf.data(), (uint32_t)len);
+    memcpy(wbuf.data() + kHeaderSize, data, len);
+    return write_all(fd, wbuf.data(), wbuf.size());
 }
 
 int32_t recv_frame(int fd, std::string &out) {

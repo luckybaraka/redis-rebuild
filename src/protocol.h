@@ -11,7 +11,7 @@
 //   | len | msg1 | len | msg2 | ...
 //   +-----+------+-----+------+---
 //
-const size_t kMaxMsg = 4096;
+const size_t kMaxMsg = 32 << 20;  // 32 MiB
 const size_t kHeaderSize = 4;
 
 // Explicit byte shuffling so the format does not depend on the host's
