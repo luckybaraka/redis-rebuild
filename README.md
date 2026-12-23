@@ -34,8 +34,8 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 | 7 | Key-value server (GET, SET, DEL) | done |
 | 8 | Hash tables with progressive resizing | done |
 | 9 | Data serialization | done |
-| 10 | AVL tree | next |
-| 11 | Sorted set | |
+| 10 | AVL tree | done |
+| 11 | Sorted set | next |
 | 12 | Timers and idle timeouts | |
 | 13 | TTL with a heap | |
 | 14 | Thread pool | |
@@ -78,6 +78,7 @@ src/
   serialize.cpp  typed reply values (nil, error, string, int, double, array)
   buffer.cpp     FIFO byte buffer for connection IO
   hashtable.cpp  intrusive hash table with progressive resizing
+  avl.cpp        intrusive AVL tree (for the sorted set)
   commands.cpp   GET, SET, DEL, KEYS and the keyspace
   conn.cpp       per-connection state machine (read, parse, write)
   server.cpp     poll() event loop
