@@ -73,9 +73,10 @@ static bool verify(AVLNode *parent, AVLNode *node, std::vector<uint32_t> &out) {
     uint32_t r = avl_height(node->right);
     bool balanced = l == r || l + 1 == r || l == r + 1;
     uint32_t expect_height = 1 + (l > r ? l : r);
+    bool counted = node->cnt == 1 + avl_cnt(node->left) + avl_cnt(node->right);
     bool ordered = (!node->left || val_of(node->left) <= val_of(node)) &&
                    (!node->right || val_of(node) <= val_of(node->right));
-    return balanced && node->height == expect_height && ordered;
+    return balanced && node->height == expect_height && counted && ordered;
 }
 
 // The tree must be valid and hold exactly the values in want.
@@ -265,6 +266,61 @@ static void test_random_operations() {
     free_tree(t.root);
 }
 
+// Collect nodes in order so tests can start from any of them.
+static void in_order(AVLNode *node, std::vector<AVLNode *> &out) {
+    if (node) {
+        in_order(node->left, out);
+        out.push_back(node);
+        in_order(node->right, out);
+    }
+}
+
+// From every node, every offset that stays in range must land on the
+// right node, and the first offset past either end must return nullptr.
+static void test_offset_from_every_node() {
+    bool ok = true;
+    for (uint32_t size = 1; size < 60 && ok; size++) {
+        Tree t;
+        for (uint32_t i = 0; i < size; i++) {
+            add(t, i);
+        }
+        std::vector<AVLNode *> nodes;
+        in_order(t.root, nodes);
+        for (int64_t start = 0; start < (int64_t)size && ok; start++) {
+            for (int64_t off = -start - 1; off <= (int64_t)size - start && ok; off++) {
+                AVLNode *got = avl_offset(nodes[start], off);
+                int64_t target = start + off;
+                if (target < 0 || target >= (int64_t)size) {
+                    ok = got == nullptr;
+                } else {
+                    ok = got == nodes[target];
+                }
+            }
+        }
+        free_tree(t.root);
+    }
+    CHECK(ok);
+}
+
+static void test_rank() {
+    Tree t;
+    srand(12);
+    std::multiset<uint32_t> want;
+    for (int i = 0; i < 500; i++) {
+        uint32_t v = (uint32_t)rand() % 10000;
+        add(t, v);
+        want.insert(v);
+    }
+    std::vector<AVLNode *> nodes;
+    in_order(t.root, nodes);
+    bool ok = true;
+    for (size_t i = 0; i < nodes.size(); i++) {
+        ok = ok && avl_rank(nodes[i]) == (int64_t)i;
+    }
+    CHECK(ok);
+    free_tree(t.root);
+}
+
 int main() {
     RUN(test_empty_tree);
     RUN(test_sorted_inserts_stay_balanced);
@@ -277,5 +333,7 @@ int main() {
     RUN(test_delete_every_position);
     RUN(test_insert_every_position);
     RUN(test_random_operations);
+    RUN(test_offset_from_every_node);
+    RUN(test_rank);
     return check_summary();
 }

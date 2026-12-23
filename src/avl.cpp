@@ -8,6 +8,7 @@ static uint32_t max_u32(uint32_t a, uint32_t b) {
 
 static void avl_update(AVLNode *node) {
     node->height = 1 + max_u32(avl_height(node->left), avl_height(node->right));
+    node->cnt = 1 + avl_cnt(node->left) + avl_cnt(node->right);
 }
 
 /*
@@ -145,4 +146,43 @@ AVLNode *avl_del(AVLNode *node) {
     }
     *from = victim;
     return root;
+}
+
+// Walk toward the target using subtree counts. pos is the rank of the
+// current node relative to the start. Go down when the target is inside
+// a child subtree, otherwise go up and adjust pos for the part of the
+// tree being left behind.
+AVLNode *avl_offset(AVLNode *node, int64_t offset) {
+    int64_t pos = 0;
+    while (offset != pos) {
+        if (pos < offset && pos + avl_cnt(node->right) >= offset) {
+            node = node->right;
+            pos += avl_cnt(node->left) + 1;
+        } else if (pos > offset && pos - avl_cnt(node->left) <= offset) {
+            node = node->left;
+            pos -= avl_cnt(node->right) + 1;
+        } else {
+            AVLNode *parent = node->parent;
+            if (!parent) {
+                return nullptr;
+            }
+            if (parent->right == node) {
+                pos -= avl_cnt(node->left) + 1;
+            } else {
+                pos += avl_cnt(node->right) + 1;
+            }
+            node = parent;
+        }
+    }
+    return node;
+}
+
+int64_t avl_rank(const AVLNode *node) {
+    int64_t rank = avl_cnt(node->left);
+    for (; node->parent; node = node->parent) {
+        if (node->parent->right == node) {
+            rank += avl_cnt(node->parent->left) + 1;  // parent and its left side come first
+        }
+    }
+    return rank;
 }
