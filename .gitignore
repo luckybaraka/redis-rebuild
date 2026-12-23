@@ -3,3 +3,4 @@ build/
 *.swp
 .vscode/
 build-asan/
+build-tsan/

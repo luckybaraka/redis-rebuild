@@ -17,5 +17,7 @@ jobs:
         run: make CXX=${{ matrix.compiler }}
       - name: Test
         run: make test CXX=${{ matrix.compiler }}
-      - name: Test with sanitizers
+      - name: Test with AddressSanitizer and UBSan
         run: make asan CXX=${{ matrix.compiler }}
+      - name: Test with ThreadSanitizer
+        run: make tsan CXX=${{ matrix.compiler }}

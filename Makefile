@@ -7,7 +7,7 @@ BUILD := build
 # Shared code linked into both binaries and the tests.
 LIB_OBJS := $(BUILD)/thread_pool.o $(BUILD)/buffer.o $(BUILD)/commands.o $(BUILD)/hashtable.o $(BUILD)/net.o $(BUILD)/protocol.o $(BUILD)/conn.o $(BUILD)/serialize.o $(BUILD)/format.o $(BUILD)/avl.o $(BUILD)/zset.o $(BUILD)/heap.o
 
-.PHONY: all test unit integration asan bench clean
+.PHONY: all test unit integration asan tsan bench clean
 
 all: $(BUILD)/server $(BUILD)/client
 
@@ -24,7 +24,7 @@ $(BUILD)/client: $(BUILD)/client.o $(LIB_OBJS)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
 clean:
-	rm -rf build build-asan
+	rm -rf build build-asan build-tsan
 
 # Tests
 
@@ -46,6 +46,17 @@ asan:
 	$(MAKE) test BUILD=build-asan \
 		CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer" \
 		LDFLAGS="-pthread -fsanitize=address,undefined"
+
+# Unit tests built with ThreadSanitizer, for the code that runs on worker
+# threads. TSan cannot share a build with ASan. Newer kernels randomize
+# memory layout more than TSan expects, so the tests run with ASLR turned
+# off for that process only.
+tsan:
+	$(MAKE) $(patsubst tests/%.cpp,build-tsan/%,$(wildcard tests/test_*.cpp)) build-tsan/server BUILD=build-tsan \
+		CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=thread" \
+		LDFLAGS="-pthread -fsanitize=thread"
+	@for t in $(patsubst tests/%.cpp,build-tsan/%,$(wildcard tests/test_*.cpp)); do \
+		echo "== $$t"; SERVER_BIN=build-tsan/server setarch "$$(uname -m)" -R ./$$t || exit 1; done
 
 # Benchmarks are not part of the test suite. Run them by hand.
 bench: $(BUILD)/resize_latency
