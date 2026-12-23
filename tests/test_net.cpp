@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "check.h"
+#include "clock.h"
 #include "net.h"
 
 static void make_pair(int fds[2]) {
@@ -143,6 +144,14 @@ static void test_nonblocking_read_returns_eagain() {
     close(fds[1]);
 }
 
+static void test_monotonic_clock_advances() {
+    uint64_t start = monotonic_ms();
+    usleep(50 * 1000);
+    uint64_t elapsed = monotonic_ms() - start;
+    CHECK(elapsed >= 50);
+    CHECK(elapsed < 1000);  // generous, CI machines can be slow
+}
+
 int main() {
     RUN(test_round_trip);
     RUN(test_read_full_joins_split_writes);
@@ -151,5 +160,6 @@ int main() {
     RUN(test_write_to_closed_peer);
     RUN(test_read_full_retries_after_eintr);
     RUN(test_nonblocking_read_returns_eagain);
+    RUN(test_monotonic_clock_advances);
     return check_summary();
 }
