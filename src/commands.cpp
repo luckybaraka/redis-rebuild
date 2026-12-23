@@ -74,6 +74,19 @@ static void do_del(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     out_int(out, node ? 1 : 0);  // number of keys removed
 }
 
+static bool append_key(HNode *node, void *arg) {
+    out_str(*(Buffer *)arg, container_of(node, Entry, node)->key);
+    return true;
+}
+
+// Every key, in no particular order. Like Redis KEYS * this walks the
+// whole keyspace in one go, so it is for debugging, not for production
+// traffic on a big database.
+static void do_keys(Database &db, std::vector<std::string> &, Buffer &out) {
+    out_arr(out, (uint32_t)hm_size(&db.keys));
+    hm_foreach(&db.keys, append_key, &out);
+}
+
 struct CommandSpec {
     const char *name;
     size_t argc;  // including the command name
@@ -84,6 +97,7 @@ static const CommandSpec kCommands[] = {
     {"get", 2, do_get},
     {"set", 3, do_set},
     {"del", 2, do_del},
+    {"keys", 1, do_keys},
 };
 
 static void dispatch(Database &db, std::vector<std::string> &cmd, Buffer &out) {

@@ -44,6 +44,9 @@ expect "empty value is a string, not nil" '""' "$(cli set blank '' >/dev/null; c
 expect "del returns the count" "(integer) 1" "$(cli del name)"
 expect "del of a missing key" "(integer) 0" "$(cli del name)"
 expect "get after del" "(nil)" "$(cli get name)"
+# KEYS order is up to the hash table, so compare the sorted names.
+expect "keys" $'"blank"\n"greeting"\n"raw"' "$(cli keys | sed 's/^[0-9]*) //' | sort)"
+expect "keys after del" $'1) "greeting"' "$(cli del raw >/dev/null; cli del blank >/dev/null; cli keys)"
 expect "unknown command" "(error) unknown command 'ping'" "$(cli ping)"
 expect "wrong arity" "(error) wrong number of arguments for 'get'" "$(cli get a b)"
 expect "client exits non-zero on error" "1" \

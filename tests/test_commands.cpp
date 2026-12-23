@@ -1,3 +1,4 @@
+#include <set>
 #include <string>
 #include <vector>
 
@@ -104,6 +105,44 @@ static void test_empty_command() {
     CHECK_EQ(run(db, {}).tag, TAG_ERR);
 }
 
+static void test_keys_on_empty_db() {
+    Database db;
+    Value v = run(db, {"keys"});
+    CHECK_EQ(v.tag, TAG_ARR);
+    CHECK(v.items.empty());
+}
+
+static std::set<std::string> key_set(Database &db) {
+    std::set<std::string> keys;
+    for (const Value &item : run(db, {"keys"}).items) {
+        CHECK_EQ(item.tag, TAG_STR);
+        keys.insert(item.str);
+    }
+    return keys;
+}
+
+static void test_keys_lists_every_key() {
+    Database db;
+    run(db, {"set", "a", "1"});
+    run(db, {"set", "b", "2"});
+    run(db, {"set", "c", "3"});
+    run(db, {"del", "b"});
+    CHECK(key_set(db) == (std::set<std::string>{"a", "c"}));
+}
+
+// Keys must all show up even while the table is halfway through a resize
+// and split across two arrays.
+static void test_keys_during_resize() {
+    Database db;
+    std::set<std::string> want;
+    while (!(db.keys.older.tab && db.keys.older.size > kRehashingWork)) {
+        std::string k = "k" + std::to_string(want.size());
+        run(db, {"set", k, "v"});
+        want.insert(k);
+    }
+    CHECK(key_set(db) == want);
+}
+
 // Enough keys to go through many resizes, then delete half. ASan checks
 // nothing leaks and the destructor frees what is left.
 static void test_many_keys() {
@@ -139,6 +178,9 @@ int main() {
     RUN(test_unknown_command);
     RUN(test_wrong_arg_count);
     RUN(test_empty_command);
+    RUN(test_keys_on_empty_db);
+    RUN(test_keys_lists_every_key);
+    RUN(test_keys_during_resize);
     RUN(test_many_keys);
     return check_summary();
 }
