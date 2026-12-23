@@ -1,6 +1,7 @@
 #include "net.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,4 +41,14 @@ int32_t write_all(int fd, const char *buf, size_t n) {
         buf += sent;
     }
     return 0;
+}
+
+void fd_set_nonblocking(int fd) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0) {
+        die("fcntl(F_GETFL)");
+    }
+    if (fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        die("fcntl(F_SETFL)");
+    }
 }

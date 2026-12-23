@@ -127,6 +127,22 @@ static void test_read_full_retries_after_eintr() {
     close(fds[1]);
 }
 
+static void test_nonblocking_read_returns_eagain() {
+    int fds[2];
+    make_pair(fds);
+    fd_set_nonblocking(fds[1]);
+
+    char c;
+    CHECK_EQ(read(fds[1], &c, 1), -1);
+    CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
+
+    write_all(fds[0], "x", 1);
+    CHECK_EQ(read(fds[1], &c, 1), 1);
+
+    close(fds[0]);
+    close(fds[1]);
+}
+
 int main() {
     RUN(test_round_trip);
     RUN(test_read_full_joins_split_writes);
@@ -134,5 +150,6 @@ int main() {
     RUN(test_eof_before_full_read);
     RUN(test_write_to_closed_peer);
     RUN(test_read_full_retries_after_eintr);
+    RUN(test_nonblocking_read_returns_eagain);
     return check_summary();
 }
