@@ -36,4 +36,7 @@ $(BUILD)/test_%: tests/test_%.cpp tests/check.h $(LIB_OBJS) | $(BUILD)
 unit: $(TESTS)
 	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
 
-test: unit
+integration: all
+	./tests/integration.sh
+
+test: unit integration
