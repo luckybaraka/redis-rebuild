@@ -19,6 +19,20 @@ static const uint16_t kDefaultPort = 1234;
 // off by default; a finite default here keeps abandoned and half-open
 // connections from piling up.
 static const uint64_t kDefaultIdleTimeoutMs = 5 * 60 * 1000;
+// Most expired keys deleted per loop pass. If more are due, the next poll()
+// returns at once, so clients still get served between batches.
+static const size_t kMaxExpiresPerPass = 2000;
+
+// The sooner of two poll() timeouts, where -1 means no timeout.
+static int sooner(int a, int b) {
+    if (a < 0) {
+        return b;
+    }
+    if (b < 0) {
+        return a;
+    }
+    return a < b ? a : b;
+}
 
 static int open_listener(uint16_t port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -116,11 +130,12 @@ int main(int argc, char **argv) {
             poll_args.push_back(pfd);
         }
 
-        // Sleep until there is IO or the oldest connection's idle time
-        // runs out, whichever comes first.
-        int wait_ms = -1;
+        // Sleep until there is IO, an idle connection runs out of time or
+        // a key expires, whichever comes first.
+        uint64_t before = monotonic_ms();
+        int wait_ms = db_expiry_wait_ms(db, before);
         if (idle_timeout_ms > 0) {
-            wait_ms = idle_wait_ms(&idle_list, monotonic_ms(), idle_timeout_ms);
+            wait_ms = sooner(wait_ms, idle_wait_ms(&idle_list, before, idle_timeout_ms));
         }
         int rv = poll(poll_args.data(), (nfds_t)poll_args.size(), wait_ms);
         if (rv < 0 && errno == EINTR) {
@@ -169,5 +184,9 @@ int main(int argc, char **argv) {
             fprintf(stderr, "closing idle connection (fd %d)\n", conn->fd);
             conn_destroy(fd2conn, conn);
         }
+
+        // Active expiry. Lookups already hide expired keys; this frees the
+        // ones nobody asks for again.
+        db_expire_keys(db, now, kMaxExpiresPerPass);
     }
 }
