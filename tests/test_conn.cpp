@@ -1,0 +1,153 @@
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <string>
+
+#include "check.h"
+#include "conn.h"
+#include "net.h"
+#include "protocol.h"
+
+// A Conn on one end of a socketpair, with the other end playing client.
+struct Fixture {
+    Conn conn;
+    int client = -1;
+    Fixture() {
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) < 0) {
+            die("socketpair");
+        }
+        fd_set_nonblocking(fds[0]);
+        conn.fd = fds[0];
+        conn.want_read = true;
+        client = fds[1];
+    }
+    ~Fixture() {
+        close(conn.fd);
+        if (client >= 0) {
+            close(client);
+        }
+    }
+};
+
+static void test_echoes_one_request() {
+    Fixture f;
+    send_frame(f.client, "ping", 4);
+
+    handle_read(&f.conn);
+    CHECK(!f.conn.want_read);
+    CHECK(f.conn.want_write);
+    CHECK(!f.conn.want_close);
+
+    handle_write(&f.conn);
+    CHECK(f.conn.want_read);
+    CHECK(!f.conn.want_write);
+
+    std::string reply;
+    CHECK_EQ(recv_frame(f.client, reply), 0);
+    CHECK(reply == "ping");
+}
+
+// The request arrives in two pieces. Nothing should be answered until the
+// whole frame is in.
+static void test_waits_for_whole_request() {
+    Fixture f;
+    const uint8_t header[4] = {5, 0, 0, 0};
+    write_all(f.client, (const char *)header, 4);
+    handle_read(&f.conn);
+    CHECK(f.conn.outgoing.empty());
+    CHECK(f.conn.want_read);
+
+    write_all(f.client, "hel", 3);
+    handle_read(&f.conn);
+    CHECK(f.conn.outgoing.empty());
+
+    write_all(f.client, "lo", 2);
+    handle_read(&f.conn);
+    CHECK(f.conn.want_write);
+    CHECK(f.conn.incoming.empty());
+
+    handle_write(&f.conn);
+    std::string reply;
+    CHECK_EQ(recv_frame(f.client, reply), 0);
+    CHECK(reply == "hello");
+}
+
+static void test_closes_on_oversized_length() {
+    Fixture f;
+    uint8_t header[4];
+    put_u32_le(header, kMaxMsg + 1);
+    write_all(f.client, (const char *)header, 4);
+
+    handle_read(&f.conn);
+    CHECK(f.conn.want_close);
+}
+
+static void test_closes_on_eof() {
+    Fixture f;
+    shutdown(f.client, SHUT_WR);
+    handle_read(&f.conn);
+    CHECK(f.conn.want_close);
+}
+
+static void test_read_without_data_is_harmless() {
+    Fixture f;
+    handle_read(&f.conn);
+    CHECK(!f.conn.want_close);
+    CHECK(f.conn.want_read);
+}
+
+static void test_write_to_closed_peer_closes() {
+    Fixture f;
+    send_frame(f.client, "ping", 4);
+    handle_read(&f.conn);
+    close(f.client);
+    f.client = -1;
+
+    handle_write(&f.conn);
+    CHECK(f.conn.want_close);
+}
+
+static void test_accept_makes_nonblocking_conn() {
+    int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;  // let the kernel pick a free port
+    CHECK_EQ(bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)), 0);
+    CHECK_EQ(listen(listen_fd, 1), 0);
+    socklen_t len = sizeof(addr);
+    getsockname(listen_fd, (struct sockaddr *)&addr, &len);
+
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK_EQ(connect(client, (struct sockaddr *)&addr, sizeof(addr)), 0);
+
+    Conn *conn = handle_accept(listen_fd);
+    CHECK(conn != nullptr);
+    if (conn) {
+        CHECK(conn->want_read);
+        char c;
+        CHECK_EQ(read(conn->fd, &c, 1), -1);
+        CHECK(errno == EAGAIN || errno == EWOULDBLOCK);
+        close(conn->fd);
+        delete conn;
+    }
+    close(client);
+    close(listen_fd);
+}
+
+int main() {
+    signal(SIGPIPE, SIG_IGN);
+    RUN(test_echoes_one_request);
+    RUN(test_waits_for_whole_request);
+    RUN(test_closes_on_oversized_length);
+    RUN(test_closes_on_eof);
+    RUN(test_read_without_data_is_harmless);
+    RUN(test_write_to_closed_peer_closes);
+    RUN(test_accept_makes_nonblocking_conn);
+    return check_summary();
+}

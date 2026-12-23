@@ -5,7 +5,7 @@ LDFLAGS  ?=
 BUILD := build
 
 # Shared code linked into both binaries and the tests.
-LIB_OBJS := $(BUILD)/net.o $(BUILD)/protocol.o
+LIB_OBJS := $(BUILD)/net.o $(BUILD)/protocol.o $(BUILD)/conn.o
 
 .PHONY: all test unit integration asan clean
 
