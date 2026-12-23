@@ -13,6 +13,7 @@
 #include "clock.h"
 #include "conn.h"
 #include "net.h"
+#include "thread_pool.h"
 
 static const uint16_t kDefaultPort = 1234;
 // Close connections that have done no IO for this long. Redis leaves this
@@ -22,6 +23,8 @@ static const uint64_t kDefaultIdleTimeoutMs = 5 * 60 * 1000;
 // Most expired keys deleted per loop pass. If more are due, the next poll()
 // returns at once, so clients still get served between batches.
 static const size_t kMaxExpiresPerPass = 2000;
+// Workers that free large values off the event loop.
+static const size_t kWorkerThreads = 4;
 
 // The sooner of two poll() timeouts, where -1 means no timeout.
 static int sooner(int a, int b) {
@@ -107,7 +110,10 @@ int main(int argc, char **argv) {
     // Indexed by fd. The kernel hands out the lowest free fd, so this stays
     // compact.
     std::vector<Conn *> fd2conn;
+    ThreadPool pool;
+    thread_pool_start(&pool, kWorkerThreads);
     Database db;
+    db.pool = &pool;
     std::vector<struct pollfd> poll_args;
     DList idle_list;  // every connection, least recently active first
 
