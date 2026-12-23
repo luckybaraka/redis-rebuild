@@ -18,9 +18,20 @@ struct HTab {
     size_t size = 0;  // number of nodes stored
 };
 
+// Two tables so resizing can happen a little at a time. Inserts go to
+// newer. While older is non-empty, every operation also moves a few of
+// its nodes across, so no single call pays for the whole resize.
 struct HMap {
     HTab newer;
+    HTab older;
+    size_t migrate_pos = 0;  // next slot of older to move
 };
+
+// Average chain length that triggers a resize. Chaining copes with a few
+// nodes per slot, so this can be well above 1.
+const size_t kMaxLoadFactor = 8;
+// Upper bound on slots visited per operation while resizing.
+const size_t kRehashingWork = 128;
 
 // eq compares the keys of two nodes. It is only called when hcodes match.
 typedef bool (*HNodeEq)(HNode *, HNode *);

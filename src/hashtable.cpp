@@ -43,8 +43,41 @@ static HNode *h_detach(HTab *htab, HNode **from) {
     return node;
 }
 
+// Start a resize: the current table becomes older, and a table twice its
+// size becomes newer. calloc of a large array gets lazily zeroed pages
+// from the OS, so this does not touch every slot up front.
+static void hm_trigger_rehashing(HMap *hmap) {
+    hmap->older = hmap->newer;
+    h_init(&hmap->newer, (hmap->newer.mask + 1) * 2);
+    hmap->migrate_pos = 0;
+}
+
+// Move a bounded number of nodes from older to newer. Empty slots count
+// toward the budget too, so a sparse older table cannot make one call
+// scan a long run of empty slots.
+static void hm_help_rehashing(HMap *hmap) {
+    size_t nwork = 0;
+    while (nwork < kRehashingWork && hmap->older.size > 0) {
+        HNode **from = &hmap->older.tab[hmap->migrate_pos];
+        if (*from) {
+            h_insert(&hmap->newer, h_detach(&hmap->older, from));
+        } else {
+            hmap->migrate_pos++;
+        }
+        nwork++;
+    }
+    if (hmap->older.size == 0 && hmap->older.tab) {
+        free(hmap->older.tab);
+        hmap->older = HTab{};
+    }
+}
+
 HNode *hm_lookup(HMap *hmap, HNode *key, HNodeEq eq) {
+    hm_help_rehashing(hmap);
     HNode **from = h_lookup(&hmap->newer, key, eq);
+    if (!from) {
+        from = h_lookup(&hmap->older, key, eq);
+    }
     return from ? *from : nullptr;
 }
 
@@ -53,20 +86,34 @@ void hm_insert(HMap *hmap, HNode *node) {
         h_init(&hmap->newer, kInitialSlots);
     }
     h_insert(&hmap->newer, node);
+
+    // Only one resize at a time.
+    if (!hmap->older.tab) {
+        size_t threshold = (hmap->newer.mask + 1) * kMaxLoadFactor;
+        if (hmap->newer.size >= threshold) {
+            hm_trigger_rehashing(hmap);
+        }
+    }
+    hm_help_rehashing(hmap);
 }
 
 HNode *hm_delete(HMap *hmap, HNode *key, HNodeEq eq) {
+    hm_help_rehashing(hmap);
     if (HNode **from = h_lookup(&hmap->newer, key, eq)) {
         return h_detach(&hmap->newer, from);
+    }
+    if (HNode **from = h_lookup(&hmap->older, key, eq)) {
+        return h_detach(&hmap->older, from);
     }
     return nullptr;
 }
 
 size_t hm_size(HMap *hmap) {
-    return hmap->newer.size;
+    return hmap->newer.size + hmap->older.size;
 }
 
 void hm_clear(HMap *hmap) {
     free(hmap->newer.tab);
+    free(hmap->older.tab);
     *hmap = HMap{};
 }

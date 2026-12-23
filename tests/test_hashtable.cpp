@@ -108,13 +108,14 @@ static void test_collisions() {
     hm_clear(&m);
 }
 
-// Random inserts and deletes checked against std::set.
+// Random inserts and deletes checked against std::set. Big enough to go
+// through several resizes.
 static void test_matches_reference_model() {
     HMap m;
     std::set<int> model;
     srand(8);
-    for (int step = 0; step < 20000; step++) {
-        int key = rand() % 2000;
+    for (int step = 0; step < 200000; step++) {
+        int key = rand() % 20000;
         if (rand() % 2) {
             if (!find(&m, key)) {
                 hm_insert(&m, &make_item(key)->node);
@@ -126,7 +127,7 @@ static void test_matches_reference_model() {
         }
     }
     CHECK_EQ(hm_size(&m), model.size());
-    for (int key = 0; key < 2000; key++) {
+    for (int key = 0; key < 20000; key++) {
         bool present = find(&m, key) != nullptr;
         if (present != (model.count(key) == 1)) {
             CHECK(present == (model.count(key) == 1));
@@ -140,10 +141,88 @@ static void test_matches_reference_model() {
     hm_clear(&m);
 }
 
+// Filling past the load factor starts a resize, and the old table drains
+// as later operations run.
+static void test_grows_progressively() {
+    HMap m;
+    std::vector<Item *> items;
+    int k = 0;
+    while (!m.older.tab) {
+        Item *it = make_item(k++);
+        items.push_back(it);
+        hm_insert(&m, &it->node);
+    }
+    size_t slots_before = m.older.mask + 1;
+    CHECK_EQ(m.newer.mask + 1, slots_before * 2);
+    CHECK_EQ(hm_size(&m), items.size());
+
+    // Every key stays reachable while nodes are split across two tables.
+    for (Item *it : items) {
+        CHECK(find(&m, it->key) == it);
+    }
+    CHECK(m.older.tab == nullptr);  // those lookups finished the move
+    CHECK_EQ(m.newer.size, items.size());
+
+    for (Item *it : items) {
+        delete remove(&m, it->key);
+    }
+    hm_clear(&m);
+}
+
+// The point of progressive resizing: no single call moves more than
+// kRehashingWork nodes, however big the table is.
+static void test_resize_work_is_bounded() {
+    HMap m;
+    std::vector<Item *> items;
+    int k = 0;
+    // Grow until a resize starts with a large old table.
+    while (!(m.older.tab && m.older.size > 10 * kRehashingWork)) {
+        Item *it = make_item(k++);
+        items.push_back(it);
+        hm_insert(&m, &it->node);
+    }
+    while (m.older.tab) {
+        size_t before = m.older.size;
+        find(&m, -1);
+        size_t moved = before - m.older.size;
+        if (moved > kRehashingWork) {
+            CHECK(moved <= kRehashingWork);
+            break;
+        }
+    }
+    CHECK(m.older.tab == nullptr);
+    CHECK_EQ(hm_size(&m), items.size());
+    for (Item *it : items) {
+        delete it;
+    }
+    hm_clear(&m);
+}
+
+// Deleting keys that still live in the old table during a resize.
+static void test_delete_during_resize() {
+    HMap m;
+    std::vector<Item *> items;
+    int k = 0;
+    while (!(m.older.tab && m.older.size > 2 * kRehashingWork)) {
+        Item *it = make_item(k++);
+        items.push_back(it);
+        hm_insert(&m, &it->node);
+    }
+    for (Item *it : items) {
+        CHECK(remove(&m, it->key) == it);
+        delete it;
+    }
+    CHECK_EQ(hm_size(&m), 0u);
+    hm_clear(&m);
+}
+
 int main() {
     RUN(test_empty_map);
     RUN(test_insert_lookup_delete);
     RUN(test_collisions);
     RUN(test_matches_reference_model);
+    RUN(test_grows_progressively);
+    RUN(test_resize_work_is_bounded);
+    RUN(test_delete_during_resize);
     return check_summary();
 }
