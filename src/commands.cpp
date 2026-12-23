@@ -1,6 +1,7 @@
 #include "commands.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <strings.h>
@@ -24,11 +25,26 @@ struct Entry {
     uint32_t type = T_STR;
     std::string value;
     ZSet zset;
+    size_t heap_idx = kNotInHeap;  // position in Database::ttl_heap, if any
 };
 
-static void entry_free(Entry *entry) {
+static void entry_destroy(Entry *entry) {
     zset_clear(&entry->zset);
     delete entry;
+}
+
+static void entry_set_expiry(Database &db, Entry *entry, uint64_t expire_at_ms) {
+    heap_upsert(db.ttl_heap, entry->heap_idx, HeapItem{expire_at_ms, &entry->heap_idx});
+}
+
+static void entry_clear_ttl(Database &db, Entry *entry) {
+    if (entry->heap_idx != kNotInHeap) {
+        heap_delete(db.ttl_heap, entry->heap_idx);
+    }
+}
+
+static bool entry_expired(const Database &db, const Entry *entry, uint64_t now_ms) {
+    return entry->heap_idx != kNotInHeap && db.ttl_heap[entry->heap_idx].val <= now_ms;
 }
 
 static bool entry_eq(HNode *a, HNode *b) {
@@ -42,13 +58,30 @@ static void make_probe(Entry &probe, std::string &key) {
     probe.node.hcode = str_hash((const uint8_t *)probe.key.data(), probe.key.size());
 }
 
+static void remove_entry(Database &db, Entry *entry) {
+    entry_clear_ttl(db, entry);
+    hm_delete(&db.keys, &entry->node, entry_eq);
+    entry_destroy(entry);
+}
+
+// Find a live key. A key whose TTL has passed but that the event loop has
+// not deleted yet is deleted here instead (lazy expiry), so it is never
+// returned.
 static Entry *lookup(Database &db, Entry &probe) {
     HNode *node = hm_lookup(&db.keys, &probe.node, entry_eq);
-    return node ? container_of(node, Entry, node) : nullptr;
+    if (!node) {
+        return nullptr;
+    }
+    Entry *entry = container_of(node, Entry, node);
+    if (entry_expired(db, entry, db.clock())) {
+        remove_entry(db, entry);
+        return nullptr;
+    }
+    return entry;
 }
 
 static bool free_entry(HNode *node, void *) {
-    entry_free(container_of(node, Entry, node));
+    entry_destroy(container_of(node, Entry, node));
     return true;
 }
 
@@ -60,11 +93,6 @@ static Entry *add_entry(Database &db, Entry &probe, uint32_t type) {
     entry->type = type;
     hm_insert(&db.keys, &entry->node);
     return entry;
-}
-
-static void remove_entry(Database &db, Entry *entry) {
-    hm_delete(&db.keys, &entry->node, entry_eq);
-    entry_free(entry);
 }
 
 // The whole string must be a number. strtod and strtoll stop at the
@@ -112,10 +140,13 @@ static void do_set(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     Entry *entry = lookup(db, probe);
     if (!entry) {
         entry = add_entry(db, probe, T_STR);
-    } else if (entry->type != T_STR) {
-        // Like Redis, SET replaces a value of any type.
-        zset_clear(&entry->zset);
-        entry->type = T_STR;
+    } else {
+        // Like Redis, SET replaces a value of any type and drops its TTL.
+        if (entry->type != T_STR) {
+            zset_clear(&entry->zset);
+            entry->type = T_STR;
+        }
+        entry_clear_ttl(db, entry);
     }
     entry->value.swap(cmd[2]);
     out_nil(out);
@@ -124,15 +155,27 @@ static void do_set(Database &db, std::vector<std::string> &cmd, Buffer &out) {
 static void do_del(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     Entry probe;
     make_probe(probe, cmd[1]);
-    HNode *node = hm_delete(&db.keys, &probe.node, entry_eq);
-    if (node) {
-        entry_free(container_of(node, Entry, node));
+    Entry *entry = lookup(db, probe);
+    if (entry) {
+        remove_entry(db, entry);
     }
-    out_int(out, node ? 1 : 0);  // number of keys removed
+    out_int(out, entry ? 1 : 0);  // number of keys removed
 }
 
+struct KeysWalk {
+    Database *db;
+    Buffer *out;
+    uint64_t now_ms;
+    uint32_t count;
+};
+
 static bool append_key(HNode *node, void *arg) {
-    out_str(*(Buffer *)arg, container_of(node, Entry, node)->key);
+    KeysWalk *walk = (KeysWalk *)arg;
+    Entry *entry = container_of(node, Entry, node);
+    if (!entry_expired(*walk->db, entry, walk->now_ms)) {
+        out_str(*walk->out, entry->key);
+        walk->count++;
+    }
     return true;
 }
 
@@ -140,8 +183,68 @@ static bool append_key(HNode *node, void *arg) {
 // whole keyspace in one go, so it is for debugging, not for production
 // traffic on a big database.
 static void do_keys(Database &db, std::vector<std::string> &, Buffer &out) {
-    out_arr(out, (uint32_t)hm_size(&db.keys));
-    hm_foreach(&db.keys, append_key, &out);
+    // Expired keys awaiting deletion are skipped, so the count is only
+    // known at the end.
+    size_t pos = out_begin_arr(out);
+    KeysWalk walk = {&db, &out, db.clock(), 0};
+    hm_foreach(&db.keys, append_key, &walk);
+    out_end_arr(out, pos, walk.count);
+}
+
+// Expiry commands. TTLs are in milliseconds, like PEXPIRE and PTTL in
+// Redis.
+
+// PEXPIRE key ms: 1 if the key exists, 0 if not. A TTL of zero or less
+// deletes the key right away, as in Redis.
+static void do_pexpire(Database &db, std::vector<std::string> &cmd, Buffer &out) {
+    int64_t ttl_ms = 0;
+    if (!parse_int(cmd[2], ttl_ms)) {
+        out_err(out, ERR_BAD_ARG, "ttl must be an integer");
+        return;
+    }
+    Entry probe;
+    make_probe(probe, cmd[1]);
+    Entry *entry = lookup(db, probe);
+    if (!entry) {
+        out_int(out, 0);
+        return;
+    }
+    if (ttl_ms <= 0) {
+        remove_entry(db, entry);
+    } else {
+        uint64_t now = db.clock();
+        uint64_t expire_at = (uint64_t)ttl_ms > UINT64_MAX - now ? UINT64_MAX : now + (uint64_t)ttl_ms;
+        entry_set_expiry(db, entry, expire_at);
+    }
+    out_int(out, 1);
+}
+
+// PTTL key: milliseconds left, -1 if the key has no TTL, -2 if there is no
+// such key. Same codes as Redis.
+static void do_pttl(Database &db, std::vector<std::string> &cmd, Buffer &out) {
+    Entry probe;
+    make_probe(probe, cmd[1]);
+    Entry *entry = lookup(db, probe);
+    if (!entry) {
+        out_int(out, -2);
+    } else if (entry->heap_idx == kNotInHeap) {
+        out_int(out, -1);
+    } else {
+        uint64_t left = db.ttl_heap[entry->heap_idx].val - db.clock();
+        out_int(out, left > INT64_MAX ? INT64_MAX : (int64_t)left);
+    }
+}
+
+// PERSIST key: 1 if a TTL was removed, 0 if the key had none or is missing.
+static void do_persist(Database &db, std::vector<std::string> &cmd, Buffer &out) {
+    Entry probe;
+    make_probe(probe, cmd[1]);
+    Entry *entry = lookup(db, probe);
+    bool had_ttl = entry && entry->heap_idx != kNotInHeap;
+    if (had_ttl) {
+        entry_clear_ttl(db, entry);
+    }
+    out_int(out, had_ttl ? 1 : 0);
 }
 
 // Sorted set commands.
@@ -287,6 +390,9 @@ static const CommandSpec kCommands[] = {
     {"zscore", 3, do_zscore},
     {"zquery", 6, do_zquery},
     {"zrank", 3, do_zrank},
+    {"pexpire", 3, do_pexpire},
+    {"pttl", 2, do_pttl},
+    {"persist", 2, do_persist},
 };
 
 static void dispatch(Database &db, std::vector<std::string> &cmd, Buffer &out) {
@@ -313,4 +419,26 @@ void run_command(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     size_t start = begin_response(out);
     dispatch(db, cmd, out);
     end_response(out, start);
+}
+
+int db_expiry_wait_ms(const Database &db, uint64_t now_ms) {
+    if (db.ttl_heap.empty()) {
+        return -1;
+    }
+    uint64_t due = db.ttl_heap[0].val;
+    if (due <= now_ms) {
+        return 0;
+    }
+    uint64_t wait = due - now_ms;
+    return wait > INT_MAX ? INT_MAX : (int)wait;
+}
+
+size_t db_expire_keys(Database &db, uint64_t now_ms, size_t max_keys) {
+    size_t deleted = 0;
+    while (deleted < max_keys && !db.ttl_heap.empty() && db.ttl_heap[0].val <= now_ms) {
+        Entry *entry = container_of(db.ttl_heap[0].ref, Entry, heap_idx);
+        remove_entry(db, entry);
+        deleted++;
+    }
+    return deleted;
 }

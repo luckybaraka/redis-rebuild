@@ -294,6 +294,121 @@ static void test_zrank() {
     CHECK_EQ(run(db, {"zrank", "missing", "a"}).tag, TAG_NIL);
 }
 
+// TTLs, driven by a fake clock so the tests never sleep.
+
+static uint64_t g_now = 1000000;
+static uint64_t fake_clock() {
+    return g_now;
+}
+
+static void test_pexpire_and_pttl() {
+    Database db;
+    db.clock = fake_clock;
+    run(db, {"set", "k", "v"});
+    CHECK_EQ(run(db, {"pttl", "k"}).num, -1);        // no TTL
+    CHECK_EQ(run(db, {"pttl", "missing"}).num, -2);  // no key
+    CHECK_EQ(run(db, {"pexpire", "missing", "100"}).num, 0);
+
+    CHECK_EQ(run(db, {"pexpire", "k", "500"}).num, 1);
+    CHECK_EQ(run(db, {"pttl", "k"}).num, 500);
+    g_now += 200;
+    CHECK_EQ(run(db, {"pttl", "k"}).num, 300);
+    CHECK(run(db, {"get", "k"}).str == "v");
+}
+
+// Once the TTL passes the key is gone for every command, even before the
+// event loop gets around to deleting it.
+static void test_expired_key_is_invisible() {
+    Database db;
+    db.clock = fake_clock;
+    run(db, {"set", "k", "v"});
+    run(db, {"set", "other", "x"});
+    run(db, {"pexpire", "k", "100"});
+    g_now += 100;
+    CHECK(key_set(db) == (std::set<std::string>{"other"}));
+    CHECK_EQ(run(db, {"get", "k"}).tag, TAG_NIL);
+    CHECK_EQ(run(db, {"pttl", "k"}).num, -2);
+    CHECK_EQ(run(db, {"del", "k"}).num, 0);
+    CHECK_EQ(hm_size(&db.keys), 1u);
+    CHECK(db.ttl_heap.empty());
+}
+
+static void test_pexpire_zero_or_negative_deletes() {
+    Database db;
+    db.clock = fake_clock;
+    run(db, {"set", "a", "1"});
+    run(db, {"set", "b", "1"});
+    CHECK_EQ(run(db, {"pexpire", "a", "0"}).num, 1);
+    CHECK_EQ(run(db, {"pexpire", "b", "-5"}).num, 1);
+    CHECK_EQ(hm_size(&db.keys), 0u);
+    CHECK_EQ(run(db, {"pexpire", "a", "abc"}).code, (uint32_t)ERR_BAD_ARG);
+}
+
+static void test_persist_and_set_clear_ttl() {
+    Database db;
+    db.clock = fake_clock;
+    run(db, {"set", "k", "v"});
+    run(db, {"pexpire", "k", "100"});
+    CHECK_EQ(run(db, {"persist", "k"}).num, 1);
+    CHECK_EQ(run(db, {"persist", "k"}).num, 0);
+    CHECK_EQ(run(db, {"pttl", "k"}).num, -1);
+
+    run(db, {"pexpire", "k", "100"});
+    run(db, {"set", "k", "new"});  // SET drops the TTL, as in Redis
+    CHECK_EQ(run(db, {"pttl", "k"}).num, -1);
+    g_now += 1000;
+    CHECK(run(db, {"get", "k"}).str == "new");
+    CHECK(db.ttl_heap.empty());
+}
+
+// Setting a new TTL replaces the old one rather than adding a second.
+static void test_pexpire_replaces_ttl() {
+    Database db;
+    db.clock = fake_clock;
+    run(db, {"set", "k", "v"});
+    run(db, {"pexpire", "k", "100"});
+    run(db, {"pexpire", "k", "5000"});
+    CHECK_EQ(db.ttl_heap.size(), 1u);
+    g_now += 200;
+    CHECK(run(db, {"get", "k"}).str == "v");
+}
+
+static void test_sorted_sets_expire_too() {
+    Database db;
+    db.clock = fake_clock;
+    run(db, {"zadd", "z", "1", "a"});
+    run(db, {"pexpire", "z", "50"});
+    g_now += 50;
+    CHECK_EQ(run(db, {"zscore", "z", "a"}).tag, TAG_NIL);
+    CHECK_EQ(hm_size(&db.keys), 0u);
+}
+
+// Active expiry: the event loop's job, bounded per call.
+static void test_expire_keys_in_batches() {
+    Database db;
+    db.clock = fake_clock;
+    for (int i = 0; i < 10; i++) {
+        std::string key = "k" + std::to_string(i);
+        run(db, {"set", key, "v"});
+        run(db, {"pexpire", key, std::to_string(100 + i * 10)});  // due 100..190
+    }
+    run(db, {"set", "keep", "v"});
+
+    CHECK_EQ(db_expiry_wait_ms(db, g_now), 100);
+    CHECK_EQ(db_expire_keys(db, g_now, 100), 0u);  // nothing due yet
+
+    uint64_t later = g_now + 150;                    // k0..k5 are due
+    CHECK_EQ(db_expiry_wait_ms(db, later), 0);
+    CHECK_EQ(db_expire_keys(db, later, 4), 4u);      // capped at 4
+    CHECK_EQ(db_expire_keys(db, later, 100), 2u);    // the rest of the due ones
+    CHECK_EQ(hm_size(&db.keys), 5u);                 // k6..k9 and keep
+    CHECK_EQ(db_expiry_wait_ms(db, later), 10);      // k6 is due at +160
+
+    CHECK_EQ(db_expire_keys(db, later + 1000, 100), 4u);
+    CHECK_EQ(db_expiry_wait_ms(db, later + 1000), -1);
+    CHECK(run(db, {"get", "keep"}).str == "v");
+}
+
 int main() {
     RUN(test_get_missing_key);
     RUN(test_set_then_get);
@@ -317,5 +432,12 @@ int main() {
     RUN(test_type_errors);
     RUN(test_zquery);
     RUN(test_zrank);
+    RUN(test_pexpire_and_pttl);
+    RUN(test_expired_key_is_invisible);
+    RUN(test_pexpire_zero_or_negative_deletes);
+    RUN(test_persist_and_set_clear_ttl);
+    RUN(test_pexpire_replaces_ttl);
+    RUN(test_sorted_sets_expire_too);
+    RUN(test_expire_keys_in_batches);
     return check_summary();
 }
