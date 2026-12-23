@@ -4,6 +4,9 @@ LDFLAGS  ?=
 
 BUILD := build
 
+# Shared code linked into both binaries and the tests.
+LIB_OBJS :=
+
 .PHONY: all test unit integration asan clean
 
 all: $(BUILD)/server $(BUILD)/client
@@ -22,3 +25,15 @@ $(BUILD)/client: $(BUILD)/client.o
 
 clean:
 	rm -rf $(BUILD)
+
+# Tests
+
+TESTS := $(patsubst tests/%.cpp,$(BUILD)/%,$(wildcard tests/test_*.cpp))
+
+$(BUILD)/test_%: tests/test_%.cpp tests/check.h $(LIB_OBJS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) -Isrc $< $(LIB_OBJS) -o $@ $(LDFLAGS) -lpthread
+
+unit: $(TESTS)
+	@for t in $(TESTS); do echo "== $$t"; ./$$t || exit 1; done
+
+test: unit
