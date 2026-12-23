@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -217,6 +218,34 @@ static void test_parse_response_rejects_short_body() {
     CHECK_EQ(parse_response(std::string("\0\0\0", 3), status, data), -1);
 }
 
+// Random bodies, plus valid requests with random bytes flipped. The parser
+// must never crash or read out of bounds (make asan checks the latter),
+// and anything it accepts must encode back to the same bytes.
+static void test_parse_request_random_input() {
+    srand(2026);
+    std::vector<std::string> cmd;
+    for (int i = 0; i < 50000; i++) {
+        std::string body;
+        if (i % 2 == 0) {
+            size_t n = (size_t)(rand() % 64);
+            for (size_t j = 0; j < n; j++) {
+                body += (char)(rand() % 8);  // small bytes make plausible lengths
+            }
+        } else {
+            encode_request({"set", "key", std::string((size_t)(rand() % 20), 'v')}, body);
+            body[(size_t)rand() % body.size()] = (char)rand();
+        }
+        if (parse_request((const uint8_t *)body.data(), body.size(), cmd) == 0) {
+            std::string again;
+            encode_request(cmd, again);
+            if (again != body) {
+                CHECK(again == body);
+                return;
+            }
+        }
+    }
+}
+
 int main() {
     RUN(test_round_trip);
     RUN(test_empty_message);
@@ -234,6 +263,7 @@ int main() {
     RUN(test_request_rejects_trailing_bytes);
     RUN(test_request_rejects_too_many_args);
     RUN(test_request_rejects_huge_string_length);
+    RUN(test_parse_request_random_input);
     RUN(test_response_frame_layout);
     RUN(test_responses_back_to_back);
     RUN(test_parse_response_rejects_short_body);
