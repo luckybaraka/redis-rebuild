@@ -77,6 +77,25 @@ static void test_waits_for_whole_request() {
     CHECK(reply == "hello");
 }
 
+// Three requests sent back to back usually land in one read(). All three
+// must be answered, in order, without waiting for more input.
+static void test_answers_pipelined_requests() {
+    Fixture f;
+    send_frame(f.client, "one", 3);
+    send_frame(f.client, "two", 3);
+    send_frame(f.client, "three", 5);
+
+    handle_read(&f.conn);
+    CHECK(f.conn.incoming.empty());
+    handle_write(&f.conn);
+
+    for (const char *want : {"one", "two", "three"}) {
+        std::string reply;
+        CHECK_EQ(recv_frame(f.client, reply), 0);
+        CHECK(reply == want);
+    }
+}
+
 static void test_closes_on_oversized_length() {
     Fixture f;
     uint8_t header[4];
@@ -144,6 +163,7 @@ int main() {
     signal(SIGPIPE, SIG_IGN);
     RUN(test_echoes_one_request);
     RUN(test_waits_for_whole_request);
+    RUN(test_answers_pipelined_requests);
     RUN(test_closes_on_oversized_length);
     RUN(test_closes_on_eof);
     RUN(test_read_without_data_is_harmless);

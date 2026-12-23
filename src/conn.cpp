@@ -70,7 +70,10 @@ void handle_read(Conn *conn) {
     }
     buf_append(conn->incoming, rbuf, (size_t)n);
 
-    try_one_request(conn);
+    // A single read can hold several pipelined requests. Answer all of
+    // them before switching to writing.
+    while (try_one_request(conn)) {
+    }
 
     if (!conn->outgoing.empty()) {
         conn->want_read = false;
