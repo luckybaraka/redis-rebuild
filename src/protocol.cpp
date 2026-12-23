@@ -91,24 +91,14 @@ void encode_request(const std::vector<std::string> &cmd, std::string &out) {
     }
 }
 
-size_t begin_response(Buffer &out, uint32_t status) {
+size_t begin_response(Buffer &out) {
     size_t start = out.size();
-    uint8_t header[kHeaderSize + 4] = {};  // length filled in later
-    put_u32_le(header + kHeaderSize, status);
-    out.append(header, sizeof(header));
+    uint8_t header[kHeaderSize] = {};  // filled in by end_response
+    out.append(header, kHeaderSize);
     return start;
 }
 
 void end_response(Buffer &out, size_t start) {
     size_t len = out.size() - start - kHeaderSize;
     put_u32_le(out.data() + start, (uint32_t)len);
-}
-
-int32_t parse_response(const std::string &body, uint32_t &status, std::string &data) {
-    if (body.size() < 4) {
-        return -1;
-    }
-    status = get_u32_le((const uint8_t *)body.data());
-    data.assign(body, 4, std::string::npos);
-    return 0;
 }

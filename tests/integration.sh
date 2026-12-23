@@ -34,11 +34,15 @@ expect() {
 }
 
 expect "get on a missing key" "(nil)" "$(cli get name)"
-expect "set" "OK" "$(cli set name lucky)"
-expect "get after set" "lucky" "$(cli get name)"
-expect "value with spaces" "OK" "$(cli set greeting 'hello there')"
-expect "get value with spaces" "hello there" "$(cli get greeting)"
-expect "del" "OK" "$(cli del name)"
+expect "set" "(nil)" "$(cli set name lucky)"
+expect "get after set" '"lucky"' "$(cli get name)"
+expect "value with spaces" "(nil)" "$(cli set greeting 'hello there')"
+expect "get value with spaces" '"hello there"' "$(cli get greeting)"
+expect "unprintable bytes are escaped" '"tab\there\x01"' \
+    "$(cli set raw $'tab\there\x01' >/dev/null; cli get raw)"
+expect "empty value is a string, not nil" '""' "$(cli set blank '' >/dev/null; cli get blank)"
+expect "del returns the count" "(integer) 1" "$(cli del name)"
+expect "del of a missing key" "(integer) 0" "$(cli del name)"
 expect "get after del" "(nil)" "$(cli get name)"
 expect "unknown command" "(error) unknown command 'ping'" "$(cli ping)"
 expect "wrong arity" "(error) wrong number of arguments for 'get'" "$(cli get a b)"
@@ -61,11 +65,11 @@ expect "server survives a truncated header" "(nil)" "$(cli get name)"
 exec 3<>"/dev/tcp/127.0.0.1/$PORT"
 printf '\x04\x00\x00\x00junk' >&3
 exec 3>&-
-expect "server survives a malformed body" "hello there" "$(cli get greeting)"
+expect "server survives a malformed body" '"hello there"' "$(cli get greeting)"
 
 # An idle client holding a connection open must not block anyone else.
 exec 4<>"/dev/tcp/127.0.0.1/$PORT"
-expect "idle client does not block others" "hello there" \
+expect "idle client does not block others" '"hello there"' \
     "$(timeout 2 "$BIN/client" -p "$PORT" get greeting)"
 exec 4>&-
 

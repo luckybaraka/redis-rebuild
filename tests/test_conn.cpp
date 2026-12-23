@@ -48,9 +48,9 @@ static void test_answers_one_request() {
     CHECK(!f.conn.want_close);
     CHECK(f.conn.outgoing.empty());
 
-    Reply r;
-    CHECK(recv_reply(f.client, r));
-    CHECK_EQ(r.status, (uint32_t)RES_OK);
+    Value v;
+    CHECK(recv_reply(f.client, v));
+    CHECK_EQ(v.tag, TAG_NIL);
 }
 
 // The request arrives in two pieces. Nothing should be answered until the
@@ -78,9 +78,9 @@ static void test_waits_for_whole_request() {
     handle_read(&f.conn);
     CHECK(f.conn.incoming.empty());
 
-    Reply r;
-    CHECK(recv_reply(f.client, r));
-    CHECK(r.data == "value");
+    Value v;
+    CHECK(recv_reply(f.client, v));
+    CHECK(v.str == "value");
 }
 
 // Three requests sent back to back usually land in one read(). All three
@@ -94,13 +94,13 @@ static void test_answers_pipelined_requests() {
     handle_read(&f.conn);
     CHECK(f.conn.incoming.empty());
 
-    Reply r;
-    CHECK(recv_reply(f.client, r));
-    CHECK_EQ(r.status, (uint32_t)RES_OK);
-    CHECK(recv_reply(f.client, r));
-    CHECK(r.data == "one");
-    CHECK(recv_reply(f.client, r));
-    CHECK_EQ(r.status, (uint32_t)RES_NX);
+    Value v;
+    CHECK(recv_reply(f.client, v));
+    CHECK_EQ(v.tag, TAG_NIL);
+    CHECK(recv_reply(f.client, v));
+    CHECK(v.str == "one");
+    CHECK(recv_reply(f.client, v));
+    CHECK_EQ(v.tag, TAG_NIL);
 }
 
 static void test_closes_on_oversized_length() {

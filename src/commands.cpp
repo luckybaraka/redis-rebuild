@@ -3,6 +3,7 @@
 #include <strings.h>
 
 #include "protocol.h"
+#include "serialize.h"
 
 // One key-value pair, with the hash table node embedded in it.
 struct Entry {
@@ -37,21 +38,15 @@ Database::~Database() {
     hm_clear(&keys);
 }
 
-static void reply(Buffer &out, uint32_t status, const std::string &data = "") {
-    size_t start = begin_response(out, status);
-    out.append((const uint8_t *)data.data(), data.size());
-    end_response(out, start);
-}
-
 static void do_get(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     Entry probe;
     make_probe(probe, cmd[1]);
     Entry *entry = lookup(db, probe);
     if (!entry) {
-        reply(out, RES_NX);
+        out_nil(out);
         return;
     }
-    reply(out, RES_OK, entry->value);  // copied once, straight into out
+    out_str(out, entry->value);  // copied once, straight into out
 }
 
 static void do_set(Database &db, std::vector<std::string> &cmd, Buffer &out) {
@@ -66,16 +61,17 @@ static void do_set(Database &db, std::vector<std::string> &cmd, Buffer &out) {
         fresh->value.swap(cmd[2]);
         hm_insert(&db.keys, &fresh->node);
     }
-    reply(out, RES_OK);
+    out_nil(out);
 }
 
 static void do_del(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     Entry probe;
     make_probe(probe, cmd[1]);
-    if (HNode *node = hm_delete(&db.keys, &probe.node, entry_eq)) {
+    HNode *node = hm_delete(&db.keys, &probe.node, entry_eq);
+    if (node) {
         delete container_of(node, Entry, node);
     }
-    reply(out, RES_OK);
+    out_int(out, node ? 1 : 0);  // number of keys removed
 }
 
 struct CommandSpec {
@@ -90,9 +86,9 @@ static const CommandSpec kCommands[] = {
     {"del", 2, do_del},
 };
 
-void run_command(Database &db, std::vector<std::string> &cmd, Buffer &out) {
+static void dispatch(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     if (cmd.empty()) {
-        reply(out, RES_ERR, "empty command");
+        out_err(out, ERR_BAD_ARG, "empty command");
         return;
     }
     for (const CommandSpec &spec : kCommands) {
@@ -100,12 +96,18 @@ void run_command(Database &db, std::vector<std::string> &cmd, Buffer &out) {
             continue;
         }
         if (cmd.size() != spec.argc) {
-            reply(out, RES_ERR,
-                  std::string("wrong number of arguments for '") + spec.name + "'");
+            out_err(out, ERR_BAD_ARG,
+                    std::string("wrong number of arguments for '") + spec.name + "'");
             return;
         }
         spec.run(db, cmd, out);
         return;
     }
-    reply(out, RES_ERR, "unknown command '" + cmd[0] + "'");
+    out_err(out, ERR_UNKNOWN, "unknown command '" + cmd[0] + "'");
+}
+
+void run_command(Database &db, std::vector<std::string> &cmd, Buffer &out) {
+    size_t start = begin_response(out);
+    dispatch(db, cmd, out);
+    end_response(out, start);
 }

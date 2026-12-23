@@ -77,24 +77,25 @@ static bool server_alive() {
 
 static void test_set_get_del() {
     int fd = connect_or_die();
-    Reply r;
+    Value r;
     send_cmd(fd, {"get", "e2e"});
     CHECK(recv_reply(fd, r));
-    CHECK_EQ(r.status, (uint32_t)RES_NX);
+    CHECK_EQ(r.tag, TAG_NIL);
 
     send_cmd(fd, {"set", "e2e", "hello"});
     CHECK(recv_reply(fd, r));
-    CHECK_EQ(r.status, (uint32_t)RES_OK);
+    CHECK_EQ(r.tag, TAG_NIL);
 
     send_cmd(fd, {"get", "e2e"});
     CHECK(recv_reply(fd, r));
-    CHECK(r.data == "hello");
+    CHECK(r.str == "hello");
 
     send_cmd(fd, {"del", "e2e"});
     CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.num, 1);
     send_cmd(fd, {"get", "e2e"});
     CHECK(recv_reply(fd, r));
-    CHECK_EQ(r.status, (uint32_t)RES_NX);
+    CHECK_EQ(r.tag, TAG_NIL);
     close(fd);
 }
 
@@ -103,12 +104,12 @@ static void test_set_get_del() {
 static void test_keyspace_is_shared() {
     int writer = connect_or_die();
     int reader = connect_or_die();
-    Reply r;
+    Value r;
     send_cmd(writer, {"set", "shared", "yes"});
     CHECK(recv_reply(writer, r));
     send_cmd(reader, {"get", "shared"});
     CHECK(recv_reply(reader, r));
-    CHECK(r.data == "yes");
+    CHECK(r.str == "yes");
     close(writer);
     close(reader);
 }
@@ -126,16 +127,17 @@ static void test_large_value_in_pipeline() {
     CHECK_EQ(send_cmd(fd, {"set", "small", "1"}), 0);
     CHECK_EQ(send_cmd(fd, {"set", "big", big}), 0);
     CHECK_EQ(send_cmd(fd, {"get", "small"}), 0);
-    Reply r;
-    for (int i = 0; i < 3; i++) {
-        CHECK(recv_reply(fd, r));
-        CHECK_EQ(r.status, (uint32_t)RES_OK);
-    }
-    CHECK(r.data == "1");
+    Value r;
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.tag, TAG_NIL);
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.tag, TAG_NIL);
+    CHECK(recv_reply(fd, r));
+    CHECK(r.str == "1");
 
     CHECK_EQ(send_cmd(fd, {"get", "big"}), 0);
     CHECK(recv_reply(fd, r));
-    CHECK(r.data == big);
+    CHECK(r.str == big);
     close(fd);
 }
 
@@ -154,10 +156,10 @@ static void test_many_clients_at_once() {
         CHECK_EQ(send_cmd(fds[i], {"get", "client:" + id}), 0);
     }
     for (int i = 0; i < n; i++) {
-        Reply r;
+        Value r;
         CHECK(recv_reply(fds[i], r));
         CHECK(recv_reply(fds[i], r));
-        CHECK(r.data == std::to_string(i));
+        CHECK(r.str == std::to_string(i));
         close(fds[i]);
     }
 }
@@ -170,10 +172,10 @@ static void test_keyspace_grows_under_load() {
     for (int i = 0; i < n; i++) {
         send_cmd(fd, {"set", "load:" + std::to_string(i), std::to_string(i)});
     }
-    Reply r;
+    Value r;
     int ok = 0;
     for (int i = 0; i < n; i++) {
-        ok += recv_reply(fd, r) && r.status == RES_OK;
+        ok += recv_reply(fd, r) && r.tag == TAG_NIL;
     }
     CHECK_EQ(ok, n);
 
@@ -182,7 +184,7 @@ static void test_keyspace_grows_under_load() {
     }
     int matched = 0;
     for (int i = 0; i < n; i++) {
-        matched += recv_reply(fd, r) && r.data == std::to_string(i);
+        matched += recv_reply(fd, r) && r.str == std::to_string(i);
     }
     CHECK_EQ(matched, n);
     close(fd);
@@ -213,12 +215,12 @@ static void test_client_leaving_mid_request() {
     close(fd);
 
     int other = connect_or_die();
-    Reply r;
+    Value r;
     CHECK_EQ(send_cmd(other, {"set", "after", "still here"}), 0);
     CHECK(recv_reply(other, r));
     CHECK_EQ(send_cmd(other, {"get", "after"}), 0);
     CHECK(recv_reply(other, r));
-    CHECK(r.data == "still here");
+    CHECK(r.str == "still here");
     close(other);
     CHECK(server_alive());
 }

@@ -5,11 +5,7 @@
 #include <vector>
 
 #include "protocol.h"
-
-struct Reply {
-    uint32_t status = 0xffffffff;
-    std::string data;
-};
+#include "serialize.h"
 
 static inline int32_t send_cmd(int fd, const std::vector<std::string> &cmd) {
     std::string body;
@@ -18,7 +14,8 @@ static inline int32_t send_cmd(int fd, const std::vector<std::string> &cmd) {
 }
 
 // Returns false if the connection closed or the reply was malformed.
-static inline bool recv_reply(int fd, Reply &r) {
+static inline bool recv_reply(int fd, Value &v) {
     std::string body;
-    return recv_frame(fd, body) == 0 && parse_response(body, r.status, r.data) == 0;
+    return recv_frame(fd, body) == 0 &&
+           parse_value((const uint8_t *)body.data(), body.size(), v) == 0;
 }
