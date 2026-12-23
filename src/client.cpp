@@ -37,12 +37,16 @@ int main(int argc, char **argv) {
         die("connect");
     }
 
+    // Send everything first, then read the replies. This is pipelining:
+    // the server sees several requests at once and must answer each.
     for (const std::string &m : messages) {
         if (send_frame(fd, m.data(), m.size()) < 0) {
             fprintf(stderr, "could not send request (max %zu bytes)\n", kMaxMsg);
             close(fd);
             return 1;
         }
+    }
+    for (size_t i = 0; i < messages.size(); i++) {
         std::string reply;
         if (recv_frame(fd, reply) < 0) {
             fprintf(stderr, "%s\n", errno == 0 ? "server closed the connection"

@@ -32,7 +32,7 @@ expect() {
 expect "single request" "server says: hello" \
     "$("$BIN/client" "$PORT" hello)"
 
-expect "several requests on one connection" \
+expect "pipelined requests on one connection" \
     $'server says: a\nserver says: b\nserver says: c' \
     "$("$BIN/client" "$PORT" a b c)"
 
