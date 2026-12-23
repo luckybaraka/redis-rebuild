@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -215,6 +216,67 @@ static void test_accept_makes_nonblocking_conn() {
     close(listen_fd);
 }
 
+// Idle list bookkeeping, with made-up timestamps instead of sleeping.
+
+static void test_idle_wait_with_no_connections() {
+    DList idle;
+    CHECK_EQ(idle_wait_ms(&idle, 1000, 500), -1);
+    CHECK(idle_expired(&idle, 1000, 500) == nullptr);
+}
+
+static void test_idle_wait_counts_down_to_oldest() {
+    DList idle;
+    Conn a, b;
+    idle_touch(&idle, &a, 1000);
+    idle_touch(&idle, &b, 1200);
+    CHECK_EQ(idle_wait_ms(&idle, 1000, 500), 500);  // a is due at 1500
+    CHECK_EQ(idle_wait_ms(&idle, 1400, 500), 100);
+    CHECK_EQ(idle_wait_ms(&idle, 1500, 500), 0);    // due now
+    CHECK_EQ(idle_wait_ms(&idle, 9999, 500), 0);    // overdue
+    dlist_detach(&a.idle_node);
+    dlist_detach(&b.idle_node);
+}
+
+static void test_idle_expired_in_order() {
+    DList idle;
+    Conn a, b, c;
+    idle_touch(&idle, &a, 100);
+    idle_touch(&idle, &b, 200);
+    idle_touch(&idle, &c, 300);
+
+    CHECK(idle_expired(&idle, 299, 100) == &a);       // due at 200
+    dlist_detach(&a.idle_node);                         // the server closes it
+    CHECK(idle_expired(&idle, 299, 100) == nullptr);  // b is due at 300
+    CHECK(idle_expired(&idle, 300, 100) == &b);
+    dlist_detach(&b.idle_node);
+    CHECK(idle_expired(&idle, 399, 100) == nullptr);
+    CHECK(idle_expired(&idle, 400, 100) == &c);
+    dlist_detach(&c.idle_node);
+}
+
+// Activity moves a connection to the back, so the one that has been quiet
+// longest is always first in line.
+static void test_touch_moves_to_back() {
+    DList idle;
+    Conn a, b;
+    idle_touch(&idle, &a, 100);
+    idle_touch(&idle, &b, 200);
+    idle_touch(&idle, &a, 300);  // a did some IO
+    CHECK(idle_expired(&idle, 1000, 100) == &b);
+    CHECK_EQ(idle_wait_ms(&idle, 250, 100), 50);  // b, not a, sets the wait
+    dlist_detach(&a.idle_node);
+    dlist_detach(&b.idle_node);
+}
+
+// A huge timeout must not overflow poll()'s int argument.
+static void test_idle_wait_is_clamped() {
+    DList idle;
+    Conn a;
+    idle_touch(&idle, &a, 0);
+    CHECK_EQ(idle_wait_ms(&idle, 0, (uint64_t)1 << 40), INT_MAX);
+    dlist_detach(&a.idle_node);
+}
+
 int main() {
     signal(SIGPIPE, SIG_IGN);
     RUN(test_answers_one_request);
@@ -227,5 +289,10 @@ int main() {
     RUN(test_write_to_closed_peer_closes);
     RUN(test_partial_write_waits_for_pollout);
     RUN(test_accept_makes_nonblocking_conn);
+    RUN(test_idle_wait_with_no_connections);
+    RUN(test_idle_wait_counts_down_to_oldest);
+    RUN(test_idle_expired_in_order);
+    RUN(test_touch_moves_to_back);
+    RUN(test_idle_wait_is_clamped);
     return check_summary();
 }

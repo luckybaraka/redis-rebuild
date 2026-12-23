@@ -1,6 +1,7 @@
 #include "conn.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <sys/socket.h>
@@ -95,4 +96,34 @@ void handle_write(Conn *conn) {
         conn->want_read = true;
         conn->want_write = false;
     }
+}
+
+void idle_touch(DList *idle_list, Conn *conn, uint64_t now_ms) {
+    conn->last_active_ms = now_ms;
+    dlist_detach(&conn->idle_node);
+    dlist_insert_before(idle_list, &conn->idle_node);
+}
+
+static Conn *oldest(const DList *idle_list) {
+    return container_of(idle_list->next, Conn, idle_node);
+}
+
+int idle_wait_ms(const DList *idle_list, uint64_t now_ms, uint64_t timeout_ms) {
+    if (dlist_empty(idle_list)) {
+        return -1;
+    }
+    uint64_t due = oldest(idle_list)->last_active_ms + timeout_ms;
+    if (due <= now_ms) {
+        return 0;
+    }
+    uint64_t wait = due - now_ms;
+    return wait > INT_MAX ? INT_MAX : (int)wait;
+}
+
+Conn *idle_expired(const DList *idle_list, uint64_t now_ms, uint64_t timeout_ms) {
+    if (dlist_empty(idle_list)) {
+        return nullptr;
+    }
+    Conn *conn = oldest(idle_list);
+    return conn->last_active_ms + timeout_ms <= now_ms ? conn : nullptr;
 }
