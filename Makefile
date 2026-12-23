@@ -30,7 +30,7 @@ clean:
 
 TESTS := $(patsubst tests/%.cpp,$(BUILD)/%,$(wildcard tests/test_*.cpp))
 
-$(BUILD)/test_%: tests/test_%.cpp tests/check.h $(LIB_OBJS) | $(BUILD)
+$(BUILD)/test_%: tests/test_%.cpp $(wildcard tests/*.h) $(LIB_OBJS) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -Isrc $< $(LIB_OBJS) -o $@ $(LDFLAGS) -lpthread
 
 unit: $(TESTS) all

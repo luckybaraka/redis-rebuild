@@ -1,12 +1,5 @@
-// End-to-end tests against the real server binary. The binary path comes
-// from SERVER_BIN, set by the Makefile.
-#include <arpa/inet.h>
+// End-to-end tests against the real server binary.
 #include <errno.h>
-#include <netinet/in.h>
-#include <signal.h>
-#include <stdlib.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <string>
@@ -15,81 +8,17 @@
 #include "check.h"
 #include "net.h"
 #include "protocol.h"
+#include "server_proc.h"
 #include "wire.h"
 
-static uint16_t g_port = 0;
-static pid_t g_server = -1;
-
-static int try_connect() {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(g_port);
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        close(fd);
-        return -1;
-    }
-    return fd;
-}
+static ServerProc g_srv;
 
 static int connect_or_die() {
-    int fd = try_connect();
-    if (fd < 0) {
-        die("connect");
-    }
-    return fd;
+    return connect_or_die(g_srv);
 }
 
 static bool server_alive() {
-    return waitpid(g_server, nullptr, WNOHANG) == 0;
-}
-
-// Start the server on port 0 so the kernel picks a free port, then read
-// the chosen port from the "listening on port N" line on its stderr.
-// Nothing to guess, so nothing can collide.
-static void start_server() {
-    const char *bin = getenv("SERVER_BIN");
-    if (!bin) {
-        bin = "build/server";
-    }
-    int out[2];
-    if (pipe(out) < 0) {
-        die("pipe");
-    }
-    g_server = fork();
-    if (g_server == 0) {
-        dup2(out[1], STDERR_FILENO);
-        close(out[0]);
-        close(out[1]);
-        execl(bin, bin, "0", (char *)nullptr);
-        _exit(127);
-    }
-    close(out[1]);
-
-    // fgets returns nullptr if the server exits before printing the line.
-    FILE *log = fdopen(out[0], "r");
-    char line[256];
-    unsigned port = 0;
-    while (fgets(line, sizeof(line), log)) {
-        if (sscanf(line, "listening on port %u", &port) == 1) {
-            break;
-        }
-        fputs(line, stderr);  // pass anything unexpected through
-    }
-    // The server only logs at startup, and it ignores SIGPIPE, so closing
-    // our end now is safe.
-    fclose(log);
-    if (port == 0) {
-        fprintf(stderr, "server at %s did not start\n", bin);
-        exit(1);
-    }
-    g_port = (uint16_t)port;
-}
-
-static void stop_server() {
-    kill(g_server, SIGTERM);
-    waitpid(g_server, nullptr, 0);
+    return server_alive(g_srv);
 }
 
 static void test_set_get_del() {
@@ -292,7 +221,7 @@ int main() {
     signal(SIGPIPE, SIG_IGN);
     alarm(60);  // fail loudly rather than hang if the server deadlocks
 
-    start_server();
+    g_srv = start_server();
     RUN(test_set_get_del);
     RUN(test_keyspace_is_shared);
     RUN(test_large_value_in_pipeline);
@@ -301,6 +230,6 @@ int main() {
     RUN(test_leaderboard);
     RUN(test_oversized_request_closes_connection);
     RUN(test_client_leaving_mid_request);
-    stop_server();
+    stop_server(g_srv);
     return check_summary();
 }
