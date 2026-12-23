@@ -1,5 +1,8 @@
-#include <set>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+#include <set>
 #include <vector>
 
 #include "check.h"
@@ -216,6 +219,30 @@ static void test_delete_during_resize() {
     hm_clear(&m);
 }
 
+static uint64_t hash_str(const char *s) {
+    return str_hash((const uint8_t *)s, strlen(s));
+}
+
+// Reference values from the FNV spec's test suite.
+static void test_str_hash_known_values() {
+    CHECK_EQ(hash_str(""), 0xcbf29ce484222325ull);
+    CHECK_EQ(hash_str("a"), 0xaf63dc4c8601ec8cull);
+    CHECK_EQ(hash_str("foobar"), 0x85944171f73967e8ull);
+}
+
+// Keys that differ by one character should land in different slots of a
+// small table most of the time.
+static void test_str_hash_spreads_similar_keys() {
+    const size_t slots = 64;
+    std::set<uint64_t> used;
+    char key[16];
+    for (int i = 0; i < 64; i++) {
+        snprintf(key, sizeof(key), "user:%d", i);
+        used.insert(hash_str(key) & (slots - 1));
+    }
+    CHECK(used.size() > 32);  // a uniform hash fills about 40 of 64
+}
+
 int main() {
     RUN(test_empty_map);
     RUN(test_insert_lookup_delete);
@@ -224,5 +251,7 @@ int main() {
     RUN(test_grows_progressively);
     RUN(test_resize_work_is_bounded);
     RUN(test_delete_during_resize);
+    RUN(test_str_hash_known_values);
+    RUN(test_str_hash_spreads_similar_keys);
     return check_summary();
 }

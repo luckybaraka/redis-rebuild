@@ -117,3 +117,12 @@ void hm_clear(HMap *hmap) {
     free(hmap->older.tab);
     *hmap = HMap{};
 }
+
+uint64_t str_hash(const uint8_t *data, size_t len) {
+    uint64_t h = 0xcbf29ce484222325ull;  // FNV offset basis
+    for (size_t i = 0; i < len; i++) {
+        h ^= data[i];
+        h *= 0x100000001b3ull;  // FNV prime
+    }
+    return h;
+}

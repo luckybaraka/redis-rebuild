@@ -44,5 +44,9 @@ size_t hm_size(HMap *hmap);
 // Free the table arrays. Nodes are not touched.
 void hm_clear(HMap *hmap);
 
+// 64-bit FNV-1a. Fast and well spread for short keys like Redis keys.
+// Not resistant to deliberate collision attacks (see the chapter 8 notes).
+uint64_t str_hash(const uint8_t *data, size_t len);
+
 #define container_of(ptr, type, member) \
     ((type *)((char *)(ptr) - offsetof(type, member)))
