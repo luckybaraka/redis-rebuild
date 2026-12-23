@@ -7,7 +7,7 @@ BUILD := build
 # Shared code linked into both binaries and the tests.
 LIB_OBJS := $(BUILD)/buffer.o $(BUILD)/commands.o $(BUILD)/hashtable.o $(BUILD)/net.o $(BUILD)/protocol.o $(BUILD)/conn.o
 
-.PHONY: all test unit integration asan clean
+.PHONY: all test unit integration asan bench clean
 
 all: $(BUILD)/server $(BUILD)/client
 
@@ -46,3 +46,10 @@ asan:
 	$(MAKE) test BUILD=build-asan \
 		CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
 		LDFLAGS="-fsanitize=address,undefined"
+
+# Benchmarks are not part of the test suite. Run them by hand.
+bench: $(BUILD)/resize_latency
+	./$(BUILD)/resize_latency
+
+$(BUILD)/resize_latency: bench/resize_latency.cpp $(LIB_OBJS) | $(BUILD)
+	$(CXX) $(CXXFLAGS) -Isrc $< $(LIB_OBJS) -o $@ $(LDFLAGS)
