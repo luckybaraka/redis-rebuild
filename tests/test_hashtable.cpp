@@ -235,7 +235,7 @@ static void test_str_hash_known_values() {
 static void test_str_hash_spreads_similar_keys() {
     const size_t slots = 64;
     std::set<uint64_t> used;
-    char key[16];
+    char key[32];
     for (int i = 0; i < 64; i++) {
         snprintf(key, sizeof(key), "user:%d", i);
         used.insert(hash_str(key) & (slots - 1));
