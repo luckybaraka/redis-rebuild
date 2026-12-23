@@ -182,6 +182,41 @@ static void test_leaderboard() {
     close(fd);
 }
 
+// A sorted set big enough to be freed on the server's worker threads.
+// DEL answers at once, the key is gone, and the server carries on while
+// the members are freed in the background.
+static void test_delete_large_sorted_set() {
+    int fd = connect_or_die();
+    const int n = 20000;
+    for (int i = 0; i < n; i++) {
+        send_cmd(fd, {"zadd", "huge", std::to_string(i), "m" + std::to_string(i)});
+    }
+    Value r;
+    for (int i = 0; i < n; i++) {
+        recv_reply(fd, r);
+    }
+    send_cmd(fd, {"del", "huge"});
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.num, 1);
+    send_cmd(fd, {"zscore", "huge", "m1"});
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.tag, TAG_NIL);
+
+    // Recreate and overwrite with SET, the other path that hands a set off.
+    for (int i = 0; i < n; i++) {
+        send_cmd(fd, {"zadd", "huge", std::to_string(i), "m" + std::to_string(i)});
+    }
+    send_cmd(fd, {"set", "huge", "small now"});
+    for (int i = 0; i <= n; i++) {
+        recv_reply(fd, r);
+    }
+    send_cmd(fd, {"get", "huge"});
+    CHECK(recv_reply(fd, r));
+    CHECK(r.str == "small now");
+    CHECK(server_alive());
+    close(fd);
+}
+
 static void test_oversized_request_closes_connection() {
     int fd = connect_or_die();
     uint8_t header[4];
@@ -228,6 +263,7 @@ int main() {
     RUN(test_many_clients_at_once);
     RUN(test_keyspace_grows_under_load);
     RUN(test_leaderboard);
+    RUN(test_delete_large_sorted_set);
     RUN(test_oversized_request_closes_connection);
     RUN(test_client_leaving_mid_request);
     stop_server(g_srv);
