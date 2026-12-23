@@ -18,6 +18,10 @@ Each request is a list of strings such as `set name lucky`. Each reply is
 one typed value (nil, error, string, integer, double or array) in a
 tag-length-value encoding.
 
+A key holds either a string or a sorted set. Sorted sets are a hash table and
+an AVL tree sharing the same nodes, so a member is found by name in O(1) and
+ranges, offsets and ranks by score take O(log n).
+
 Keys live in a hand-written hash table that resizes a little at a time, so
 no single request pays for rehashing the whole keyspace. Inserting 2 million
 keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
@@ -35,8 +39,8 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 | 8 | Hash tables with progressive resizing | done |
 | 9 | Data serialization | done |
 | 10 | AVL tree | done |
-| 11 | Sorted set | next |
-| 12 | Timers and idle timeouts | |
+| 11 | Sorted set | done |
+| 12 | Timers and idle timeouts | next |
 | 13 | TTL with a heap | |
 | 14 | Thread pool | |
 
@@ -50,12 +54,16 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 
 ```sh
 make
-./build/server            # listens on port 1234, or pass a port
+./build/server            # listens on port 1234, or pass a port (0 = any free one)
 ./build/client set name lucky
 ./build/client get name   # "lucky"
 ./build/client keys       # 1) "name"
 ./build/client del name   # (integer) 1
 ./build/client get name   # (nil)
+./build/client zadd board 10 alice
+./build/client zadd board 20 bob
+./build/client zquery board 0 "" 0 10   # alice 10, bob 20 in order
+./build/client zrank board bob          # (integer) 1
 ./build/client -p 6000 get name   # talk to a server on another port
 ```
 
@@ -78,8 +86,9 @@ src/
   serialize.cpp  typed reply values (nil, error, string, int, double, array)
   buffer.cpp     FIFO byte buffer for connection IO
   hashtable.cpp  intrusive hash table with progressive resizing
-  avl.cpp        intrusive AVL tree (for the sorted set)
-  commands.cpp   GET, SET, DEL, KEYS and the keyspace
+  avl.cpp        intrusive AVL tree with subtree counts
+  zset.cpp       sorted set: hash table and AVL tree over the same nodes
+  commands.cpp   GET SET DEL KEYS ZADD ZREM ZSCORE ZRANK ZQUERY
   conn.cpp       per-connection state machine (read, parse, write)
   server.cpp     poll() event loop
   format.cpp     redis-cli style rendering of replies
