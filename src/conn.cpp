@@ -78,6 +78,10 @@ void handle_read(Conn *conn) {
     if (!conn->outgoing.empty()) {
         conn->want_read = false;
         conn->want_write = true;
+        // The client is most likely waiting for this reply, so the socket
+        // is almost always writable. Try now and save a trip through poll().
+        // If it is not, handle_write sees EAGAIN and we wait for POLLOUT.
+        handle_write(conn);
     }
 }
 

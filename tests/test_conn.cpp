@@ -38,14 +38,12 @@ static void test_echoes_one_request() {
     Fixture f;
     send_frame(f.client, "ping", 4);
 
+    // The reply goes out straight from handle_read, no handle_write needed.
     handle_read(&f.conn);
-    CHECK(!f.conn.want_read);
-    CHECK(f.conn.want_write);
-    CHECK(!f.conn.want_close);
-
-    handle_write(&f.conn);
     CHECK(f.conn.want_read);
     CHECK(!f.conn.want_write);
+    CHECK(!f.conn.want_close);
+    CHECK(f.conn.outgoing.empty());
 
     std::string reply;
     CHECK_EQ(recv_frame(f.client, reply), 0);
@@ -68,10 +66,8 @@ static void test_waits_for_whole_request() {
 
     write_all(f.client, "lo", 2);
     handle_read(&f.conn);
-    CHECK(f.conn.want_write);
     CHECK(f.conn.incoming.empty());
 
-    handle_write(&f.conn);
     std::string reply;
     CHECK_EQ(recv_frame(f.client, reply), 0);
     CHECK(reply == "hello");
@@ -87,7 +83,6 @@ static void test_answers_pipelined_requests() {
 
     handle_read(&f.conn);
     CHECK(f.conn.incoming.empty());
-    handle_write(&f.conn);
 
     for (const char *want : {"one", "two", "three"}) {
         std::string reply;
@@ -123,12 +118,50 @@ static void test_read_without_data_is_harmless() {
 static void test_write_to_closed_peer_closes() {
     Fixture f;
     send_frame(f.client, "ping", 4);
-    handle_read(&f.conn);
+    shutdown(f.client, SHUT_RD);  // client will not read the reply
     close(f.client);
     f.client = -1;
 
-    handle_write(&f.conn);
+    handle_read(&f.conn);
     CHECK(f.conn.want_close);
+}
+
+// When the reply is bigger than the socket buffer, the write comes up
+// short and then hits EAGAIN. The connection must keep the rest and wait
+// for POLLOUT, not treat it as an error.
+static void test_partial_write_waits_for_pollout() {
+    Fixture f;
+    std::string big(4 << 20, 'b');
+    f.conn.outgoing.assign(big.begin(), big.end());
+    f.conn.want_read = false;
+    f.conn.want_write = true;
+
+    handle_write(&f.conn);
+    CHECK(!f.conn.want_close);
+    CHECK(f.conn.want_write);
+    CHECK(!f.conn.outgoing.empty());
+    CHECK(f.conn.outgoing.size() < big.size());
+
+    handle_write(&f.conn);  // socket still full: EAGAIN, nothing changes
+    CHECK(!f.conn.want_close);
+    CHECK(f.conn.want_write);
+
+    // Drain the client side as poll() would allow, and finish the write.
+    std::string got;
+    char buf[64 * 1024];
+    while (got.size() < big.size()) {
+        ssize_t n = read(f.client, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        got.append(buf, (size_t)n);
+        if (!f.conn.outgoing.empty()) {
+            handle_write(&f.conn);
+        }
+    }
+    CHECK(got == big);
+    CHECK(f.conn.want_read);
+    CHECK(!f.conn.want_write);
 }
 
 static void test_accept_makes_nonblocking_conn() {
@@ -168,6 +201,7 @@ int main() {
     RUN(test_closes_on_eof);
     RUN(test_read_without_data_is_harmless);
     RUN(test_write_to_closed_peer_closes);
+    RUN(test_partial_write_waits_for_pollout);
     RUN(test_accept_makes_nonblocking_conn);
     return check_summary();
 }
