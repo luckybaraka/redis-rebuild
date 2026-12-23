@@ -1,10 +1,28 @@
 # redis-rebuild
 
-A Redis-style key-value server written from scratch in C++, following the
-chapters of [Build Your Own Redis with C/C++](https://build-your-own.org/redis/).
+A Redis-style in-memory key-value server written from scratch in C++,
+following all 14 chapters of
+[Build Your Own Redis with C/C++](https://build-your-own.org/redis/).
+No dependencies beyond the C++ standard library and POSIX.
 
-Each chapter lands as a series of small commits with tests. Notes on what each
-step taught me live in [docs/notes](docs/notes).
+It supports strings, sorted sets and key expiry over a binary protocol, serves
+many clients from one event loop thread, and keeps its worst-case latency
+bounded: the hash table resizes incrementally, expiry runs in small batches,
+and large values are freed on background threads.
+
+Each chapter landed as a series of small, tested commits. What each step
+taught me, including the mistakes, is in [docs/notes](docs/notes).
+
+## Commands
+
+| Command | Reply |
+|---|---|
+| `GET key` / `SET key value` / `DEL key` | value or nil / nil / count removed |
+| `KEYS` / `DBSIZE` | every key / number of keys |
+| `ZADD key score name` | 1 if added, 0 if the score was updated |
+| `ZREM key name` / `ZSCORE key name` / `ZRANK key name` | 1 or 0 / score or nil / position or nil |
+| `ZQUERY key score name offset limit` | name, score pairs from `(score, name)` onwards |
+| `PEXPIRE key ms` / `PTTL key` / `PERSIST key` | 1 or 0 / ms left, -1, -2 / 1 or 0 |
 
 ## How it works
 
@@ -31,9 +49,22 @@ same timeout, so a plain linked list ordered by last activity is also ordered
 by expiry, and `poll()` sleeps exactly until the next one is due.
 
 Keys live in a hand-written hash table that resizes a little at a time, so
-no single request pays for rehashing the whole keyspace. Inserting 2 million
-keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
-`std::unordered_map` (`make bench`).
+no single request pays for rehashing the whole keyspace.
+
+Deleting a sorted set with more than 1000 members hands the members to a pool
+of four worker threads, like `UNLINK` in Redis. The keyspace itself is only
+ever touched by the event loop thread, so it needs no locks.
+
+## Latency (`make bench`)
+
+| What | Result |
+|---|---|
+| Slowest of 2M inserts, this hash table | 0.1 ms |
+| Slowest of 2M inserts, `std::unordered_map` | 148 ms |
+| DEL of a 1M-member sorted set, freed inline | 43 to 55 ms |
+| DEL of a 1M-member sorted set, freed on the pool | 0.01 ms |
+
+Measured on my machine; the point is the ratio, not the absolute numbers.
 
 ## Progress
 
@@ -50,7 +81,7 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 | 11 | Sorted set | done |
 | 12 | Timers and idle timeouts | done |
 | 13 | TTL with a heap | done |
-| 14 | Thread pool | next |
+| 14 | Thread pool | done |
 
 ## Requirements
 
@@ -83,10 +114,28 @@ make
 ```sh
 make test   # unit tests, then an integration test against the real binaries
 make asan   # the same suite built with AddressSanitizer and UBSan
-make bench  # worst-case insert latency, hash table vs std::unordered_map
+make tsan   # the unit and end-to-end tests under ThreadSanitizer
+make bench  # latency benchmarks
 ```
 
-CI runs both with gcc and clang on every push.
+CI runs all three with gcc and clang on every push.
+
+How the tests are built:
+
+- Every data structure is checked against a standard library reference
+  (`std::set`, `std::multiset`, `std::string`) over thousands of random
+  operations, with its invariants verified after every step.
+- The AVL tree is tested exhaustively: every insert and delete position for
+  every size up to 100.
+- Parsers get every truncated prefix of valid input plus 50k random inputs,
+  under ASan.
+- Time-dependent code takes the clock as a parameter, so unit tests use fake
+  time and run instantly.
+- End-to-end tests start the real server on a kernel-chosen port and drive it
+  over TCP: pipelining, 100 concurrent clients, 16 MiB values, idle timeouts,
+  key expiry in real time, a 10k-member leaderboard.
+- Where it matters, the tests were checked against deliberately broken code
+  to make sure they fail.
 
 ## Layout
 
@@ -100,6 +149,7 @@ src/
   avl.cpp        intrusive AVL tree with subtree counts
   zset.cpp       sorted set: hash table and AVL tree over the same nodes
   heap.cpp       binary min-heap for key expiry times
+  thread_pool.cpp worker threads for freeing large values
   commands.cpp   GET SET DEL KEYS DBSIZE, Z* commands, PEXPIRE PTTL PERSIST
   conn.cpp       per-connection state machine and idle tracking
   list.h         intrusive doubly linked list
@@ -115,5 +165,5 @@ tests/
   test_server.cpp end-to-end tests against the real server binary
   integration.sh starts the server and drives it with the client
 bench/           benchmarks, run with make bench
-docs/notes/      what each chapter taught me
+docs/notes/      what each chapter taught me (start at docs/notes/README.md)
 ```
