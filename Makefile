@@ -1,11 +1,11 @@
 CXX      ?= g++
-CXXFLAGS ?= -std=c++17 -Wall -Wextra -Werror -O2 -g
-LDFLAGS  ?=
+CXXFLAGS ?= -std=c++17 -Wall -Wextra -Werror -O2 -g -pthread
+LDFLAGS  ?= -pthread
 
 BUILD := build
 
 # Shared code linked into both binaries and the tests.
-LIB_OBJS := $(BUILD)/buffer.o $(BUILD)/commands.o $(BUILD)/hashtable.o $(BUILD)/net.o $(BUILD)/protocol.o $(BUILD)/conn.o $(BUILD)/serialize.o $(BUILD)/format.o $(BUILD)/avl.o $(BUILD)/zset.o $(BUILD)/heap.o
+LIB_OBJS := $(BUILD)/thread_pool.o $(BUILD)/buffer.o $(BUILD)/commands.o $(BUILD)/hashtable.o $(BUILD)/net.o $(BUILD)/protocol.o $(BUILD)/conn.o $(BUILD)/serialize.o $(BUILD)/format.o $(BUILD)/avl.o $(BUILD)/zset.o $(BUILD)/heap.o
 
 .PHONY: all test unit integration asan bench clean
 
@@ -31,7 +31,7 @@ clean:
 TESTS := $(patsubst tests/%.cpp,$(BUILD)/%,$(wildcard tests/test_*.cpp))
 
 $(BUILD)/test_%: tests/test_%.cpp $(wildcard tests/*.h) $(LIB_OBJS) | $(BUILD)
-	$(CXX) $(CXXFLAGS) -Isrc $< $(LIB_OBJS) -o $@ $(LDFLAGS) -lpthread
+	$(CXX) $(CXXFLAGS) -Isrc $< $(LIB_OBJS) -o $@ $(LDFLAGS)
 
 unit: $(TESTS) all
 	@for t in $(TESTS); do echo "== $$t"; SERVER_BIN=$(BUILD)/server ./$$t || exit 1; done
@@ -44,8 +44,8 @@ test: unit integration
 # Same tests, built with AddressSanitizer and UBSan in a separate folder.
 asan:
 	$(MAKE) test BUILD=build-asan \
-		CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" \
-		LDFLAGS="-fsanitize=address,undefined"
+		CXXFLAGS="-std=c++17 -Wall -Wextra -Werror -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer" \
+		LDFLAGS="-pthread -fsanitize=address,undefined"
 
 # Benchmarks are not part of the test suite. Run them by hand.
 bench: $(BUILD)/resize_latency
