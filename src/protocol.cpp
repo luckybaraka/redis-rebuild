@@ -33,3 +33,60 @@ int32_t recv_frame(int fd, std::string &out) {
     }
     return 0;
 }
+
+// Read helpers for parse_request. Each one checks there is enough data
+// left, then moves cur past what it read.
+static bool read_u32(const uint8_t *&cur, const uint8_t *end, uint32_t &out) {
+    if ((size_t)(end - cur) < 4) {
+        return false;
+    }
+    out = get_u32_le(cur);
+    cur += 4;
+    return true;
+}
+
+static bool read_str(const uint8_t *&cur, const uint8_t *end, size_t n, std::string &out) {
+    if ((size_t)(end - cur) < n) {
+        return false;
+    }
+    out.assign((const char *)cur, n);
+    cur += n;
+    return true;
+}
+
+int32_t parse_request(const uint8_t *data, size_t size, std::vector<std::string> &cmd) {
+    const uint8_t *end = data + size;
+    uint32_t nstr = 0;
+    if (!read_u32(data, end, nstr) || nstr > kMaxArgs) {
+        return -1;
+    }
+    cmd.clear();
+    while (cmd.size() < nstr) {
+        uint32_t len = 0;
+        if (!read_u32(data, end, len)) {
+            return -1;
+        }
+        cmd.emplace_back();
+        if (!read_str(data, end, len, cmd.back())) {
+            return -1;
+        }
+    }
+    if (data != end) {
+        return -1;  // trailing garbage
+    }
+    return 0;
+}
+
+static void append_u32(std::string &out, uint32_t v) {
+    uint8_t bytes[4];
+    put_u32_le(bytes, v);
+    out.append((const char *)bytes, 4);
+}
+
+void encode_request(const std::vector<std::string> &cmd, std::string &out) {
+    append_u32(out, (uint32_t)cmd.size());
+    for (const std::string &s : cmd) {
+        append_u32(out, (uint32_t)s.size());
+        out.append(s);
+    }
+}

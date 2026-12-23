@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include <string>
+#include <vector>
 
 // Wire format: a 4-byte little-endian length followed by that many bytes.
 //
@@ -34,3 +35,21 @@ int32_t send_frame(int fd, const char *data, size_t len);
 // Receive one frame into out. Returns -1 on EOF, error or an oversized
 // length. On a clean EOF before the header errno is 0.
 int32_t recv_frame(int fd, std::string &out);
+
+// A request body is a list of strings, like argv:
+//
+//   +------+-----+------+-----+------+---
+//   | nstr | len | str1 | len | str2 | ...
+//   +------+-----+------+-----+------+---
+//      4B    4B           4B
+//
+// Length-prefixed rather than delimited, so keys and values can hold any
+// bytes.
+const size_t kMaxArgs = 200 * 1000;
+
+// Parse a request body into cmd. Returns -1 if it is truncated, has
+// trailing bytes, or has more than kMaxArgs items.
+int32_t parse_request(const uint8_t *data, size_t size, std::vector<std::string> &cmd);
+
+// Append the request body for cmd to out.
+void encode_request(const std::vector<std::string> &cmd, std::string &out);

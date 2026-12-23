@@ -4,6 +4,7 @@
 
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "check.h"
 #include "net.h"
@@ -113,6 +114,66 @@ static void test_eof_inside_body() {
     CHECK_EQ(recv_frame(p.b, got), -1);
 }
 
+static std::vector<std::string> round_trip(const std::vector<std::string> &cmd) {
+    std::string body;
+    encode_request(cmd, body);
+    std::vector<std::string> parsed = {"stale"};
+    CHECK_EQ(parse_request((const uint8_t *)body.data(), body.size(), parsed), 0);
+    return parsed;
+}
+
+static void test_request_round_trip() {
+    std::vector<std::string> cmd = {"set", "name", "lucky"};
+    CHECK(round_trip(cmd) == cmd);
+}
+
+static void test_request_with_binary_and_empty_strings() {
+    std::vector<std::string> cmd = {"set", std::string("a\0b", 3), ""};
+    CHECK(round_trip(cmd) == cmd);
+    CHECK(round_trip({}).empty());
+}
+
+static void test_request_layout() {
+    std::string body;
+    encode_request({"get", "k"}, body);
+    const char want[] = "\x02\0\0\0" "\x03\0\0\0get" "\x01\0\0\0k";
+    CHECK(body == std::string(want, sizeof(want) - 1));
+}
+
+static void test_request_rejects_truncation() {
+    std::string body;
+    encode_request({"set", "key", "value"}, body);
+    std::vector<std::string> cmd;
+    // Every proper prefix is malformed.
+    for (size_t n = 0; n < body.size(); n++) {
+        CHECK_EQ(parse_request((const uint8_t *)body.data(), n, cmd), -1);
+    }
+}
+
+static void test_request_rejects_trailing_bytes() {
+    std::string body;
+    encode_request({"get", "k"}, body);
+    body += "x";
+    std::vector<std::string> cmd;
+    CHECK_EQ(parse_request((const uint8_t *)body.data(), body.size(), cmd), -1);
+}
+
+static void test_request_rejects_too_many_args() {
+    uint8_t body[4];
+    put_u32_le(body, kMaxArgs + 1);
+    std::vector<std::string> cmd;
+    CHECK_EQ(parse_request(body, 4, cmd), -1);
+}
+
+// A string length far past the end of the body must not be trusted.
+static void test_request_rejects_huge_string_length() {
+    uint8_t body[8];
+    put_u32_le(body, 1);
+    put_u32_le(body + 4, 0xffffffff);
+    std::vector<std::string> cmd;
+    CHECK_EQ(parse_request(body, 8, cmd), -1);
+}
+
 int main() {
     RUN(test_round_trip);
     RUN(test_empty_message);
@@ -123,5 +184,12 @@ int main() {
     RUN(test_pipelined_frames);
     RUN(test_clean_eof);
     RUN(test_eof_inside_body);
+    RUN(test_request_round_trip);
+    RUN(test_request_with_binary_and_empty_strings);
+    RUN(test_request_layout);
+    RUN(test_request_rejects_truncation);
+    RUN(test_request_rejects_trailing_bytes);
+    RUN(test_request_rejects_too_many_args);
+    RUN(test_request_rejects_huge_string_length);
     return check_summary();
 }
