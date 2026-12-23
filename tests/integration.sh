@@ -29,36 +29,36 @@ expect() {
     fi
 }
 
-expect "single request" "server says: world" \
+expect "single request" "server says: hello" \
     "$("$BIN/client" "$PORT" hello)"
 
 expect "several requests on one connection" \
-    $'server says: world\nserver says: world\nserver says: world' \
+    $'server says: a\nserver says: b\nserver says: c' \
     "$("$BIN/client" "$PORT" a b c)"
 
 # A header that claims 1 MiB must be refused without taking the server down.
 exec 3<>"/dev/tcp/127.0.0.1/$PORT"
 printf '\x00\x00\x10\x00' >&3
 exec 3>&-
-expect "server survives an oversized header" "server says: world" \
+expect "server survives an oversized header" "server says: still-there" \
     "$("$BIN/client" "$PORT" still-there)"
 
 # A client that sends half a header and hangs up.
 exec 3<>"/dev/tcp/127.0.0.1/$PORT"
 printf '\x05\x00' >&3
 exec 3>&-
-expect "server survives a truncated header" "server says: world" \
+expect "server survives a truncated header" "server says: again" \
     "$("$BIN/client" "$PORT" again)"
+
+# An idle client holding a connection open must not block anyone else.
+# With the old blocking loop this hung until the idle client left.
+exec 4<>"/dev/tcp/127.0.0.1/$PORT"
+expect "idle client does not block others" "server says: hi" \
+    "$(timeout 2 "$BIN/client" "$PORT" hi)"
+exec 4>&-
 
 expect "client rejects an oversized message" "1" \
     "$("$BIN/client" "$PORT" "$(head -c 4097 /dev/zero | tr '\0' x)" >/dev/null 2>&1; echo $?)"
-
-if grep -q "client says: hello" "$LOG"; then
-    echo "ok   server logged the request"
-else
-    echo "FAIL server logged the request"
-    failures=$((failures + 1))
-fi
 
 echo "integration: $failures failed"
 exit $((failures > 0))

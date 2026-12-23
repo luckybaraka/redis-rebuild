@@ -1,39 +1,43 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <string>
+#include <vector>
 
+#include "conn.h"
 #include "net.h"
-#include "protocol.h"
 
 static const uint16_t kDefaultPort = 1234;
 
-// Serve requests on one connection until the client leaves or misbehaves.
-static void serve_connection(int conn_fd) {
-    std::string request;
-    while (true) {
-        if (recv_frame(conn_fd, request) < 0) {
-            if (errno == 0) {
-                fprintf(stderr, "client closed the connection\n");
-            } else {
-                perror("recv_frame");
-            }
-            return;
-        }
-        fprintf(stderr, "client says: %s\n", request.c_str());
-
-        const char reply[] = "world";
-        if (send_frame(conn_fd, reply, sizeof(reply) - 1) < 0) {
-            perror("send_frame");
-            return;
-        }
+static int open_listener(uint16_t port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        die("socket");
     }
+
+    // Lets a restarted server bind to the same port right away instead of
+    // waiting for the old socket to leave TIME_WAIT.
+    int on = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+
+    struct sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (const struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        die("bind");
+    }
+    if (listen(fd, SOMAXCONN) < 0) {
+        die("listen");
+    }
+    fd_set_nonblocking(fd);
+    return fd;
 }
 
 int main(int argc, char **argv) {
@@ -43,36 +47,67 @@ int main(int argc, char **argv) {
     // the whole process.
     signal(SIGPIPE, SIG_IGN);
 
-    int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd < 0) {
-        die("socket");
-    }
-
-    // Lets a restarted server bind to the same port right away instead of
-    // waiting for the old socket to leave TIME_WAIT.
-    int on = 1;
-    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
-
-    struct sockaddr_in addr = {};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(listen_fd, (const struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        die("bind");
-    }
-    if (listen(listen_fd, SOMAXCONN) < 0) {
-        die("listen");
-    }
+    int listen_fd = open_listener(port);
     fprintf(stderr, "listening on port %u\n", port);
 
+    // Indexed by fd. The kernel hands out the lowest free fd, so this stays
+    // compact.
+    std::vector<Conn *> fd2conn;
+    std::vector<struct pollfd> poll_args;
+
     while (true) {
-        struct sockaddr_in peer = {};
-        socklen_t peer_len = sizeof(peer);
-        int conn_fd = accept(listen_fd, (struct sockaddr *)&peer, &peer_len);
-        if (conn_fd < 0) {
+        // Rebuild the poll list from each connection's intent. The listener
+        // always goes first.
+        poll_args.clear();
+        poll_args.push_back({listen_fd, POLLIN, 0});
+        for (Conn *conn : fd2conn) {
+            if (!conn) {
+                continue;
+            }
+            struct pollfd pfd = {conn->fd, POLLERR, 0};
+            if (conn->want_read) {
+                pfd.events |= POLLIN;
+            }
+            if (conn->want_write) {
+                pfd.events |= POLLOUT;
+            }
+            poll_args.push_back(pfd);
+        }
+
+        int rv = poll(poll_args.data(), (nfds_t)poll_args.size(), -1);
+        if (rv < 0 && errno == EINTR) {
             continue;
         }
-        serve_connection(conn_fd);
-        close(conn_fd);
+        if (rv < 0) {
+            die("poll");
+        }
+
+        if (poll_args[0].revents) {
+            if (Conn *conn = handle_accept(listen_fd)) {
+                if (fd2conn.size() <= (size_t)conn->fd) {
+                    fd2conn.resize(conn->fd + 1);
+                }
+                fd2conn[conn->fd] = conn;
+            }
+        }
+
+        for (size_t i = 1; i < poll_args.size(); i++) {
+            short ready = poll_args[i].revents;
+            if (ready == 0) {
+                continue;
+            }
+            Conn *conn = fd2conn[poll_args[i].fd];
+            if (ready & POLLIN) {
+                handle_read(conn);
+            }
+            if (ready & POLLOUT) {
+                handle_write(conn);
+            }
+            if ((ready & POLLERR) || conn->want_close) {
+                close(conn->fd);
+                fd2conn[conn->fd] = nullptr;
+                delete conn;
+            }
+        }
     }
 }
