@@ -22,6 +22,10 @@ A key holds either a string or a sorted set. Sorted sets are a hash table and
 an AVL tree sharing the same nodes, so a member is found by name in O(1) and
 ranges, offsets and ranks by score take O(log n).
 
+Connections that do no IO for too long are closed. Every connection has the
+same timeout, so a plain linked list ordered by last activity is also ordered
+by expiry, and `poll()` sleeps exactly until the next one is due.
+
 Keys live in a hand-written hash table that resizes a little at a time, so
 no single request pays for rehashing the whole keyspace. Inserting 2 million
 keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
@@ -40,8 +44,8 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 | 9 | Data serialization | done |
 | 10 | AVL tree | done |
 | 11 | Sorted set | done |
-| 12 | Timers and idle timeouts | next |
-| 13 | TTL with a heap | |
+| 12 | Timers and idle timeouts | done |
+| 13 | TTL with a heap | next |
 | 14 | Thread pool | |
 
 ## Requirements
@@ -55,6 +59,7 @@ keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
 ```sh
 make
 ./build/server            # listens on port 1234, or pass a port (0 = any free one)
+./build/server -i 30000   # close connections idle for 30 s (default 5 min, 0 = never)
 ./build/client set name lucky
 ./build/client get name   # "lucky"
 ./build/client keys       # 1) "name"
@@ -89,13 +94,16 @@ src/
   avl.cpp        intrusive AVL tree with subtree counts
   zset.cpp       sorted set: hash table and AVL tree over the same nodes
   commands.cpp   GET SET DEL KEYS ZADD ZREM ZSCORE ZRANK ZQUERY
-  conn.cpp       per-connection state machine (read, parse, write)
-  server.cpp     poll() event loop
+  conn.cpp       per-connection state machine and idle tracking
+  list.h         intrusive doubly linked list
+  clock.h        monotonic clock
+  server.cpp     poll() event loop with idle timeouts
   format.cpp     redis-cli style rendering of replies
   client.cpp     command-line client, like a tiny redis-cli
 tests/
   check.h        small test helpers
   wire.h         send a command, read a reply (for socket tests)
+  server_proc.h  start the real server on a free port, stop it
   test_*.cpp     unit tests, one binary each
   test_server.cpp end-to-end tests against the real server binary
   integration.sh starts the server and drives it with the client
