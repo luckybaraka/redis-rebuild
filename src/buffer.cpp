@@ -22,6 +22,11 @@ void Buffer::consume(size_t n) {
     }
 }
 
+void Buffer::truncate(size_t n) {
+    assert(n <= size());
+    tail_ = head_ + n;
+}
+
 void Buffer::make_room(size_t len) {
     size_t used = size();
 

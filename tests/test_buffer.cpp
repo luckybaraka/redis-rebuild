@@ -65,6 +65,18 @@ static void test_grows_when_full() {
     CHECK(contents(buf) == expected);
 }
 
+static void test_truncate_drops_from_the_back() {
+    Buffer buf;
+    append_str(buf, "keep this, drop that");
+    buf.consume(5);
+    buf.truncate(4);
+    CHECK(contents(buf) == "this");
+    append_str(buf, "!");
+    CHECK(contents(buf) == "this!");
+    buf.truncate(0);
+    CHECK(buf.empty());
+}
+
 static void test_append_nothing() {
     Buffer buf;
     buf.append(nullptr, 0);
@@ -101,6 +113,7 @@ int main() {
     RUN(test_consume_does_not_move_data);
     RUN(test_reuses_space_after_consume);
     RUN(test_grows_when_full);
+    RUN(test_truncate_drops_from_the_back);
     RUN(test_append_nothing);
     RUN(test_matches_reference_model);
     return check_summary();

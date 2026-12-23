@@ -17,6 +17,9 @@ class Buffer {
 public:
     void append(const uint8_t *data, size_t len);
     void consume(size_t n);
+    // Drop bytes from the back so that n remain. Used to undo a partly
+    // written reply.
+    void truncate(size_t n);
 
     const uint8_t *data() const { return storage_.data() + head_; }
     uint8_t *data() { return storage_.data() + head_; }
