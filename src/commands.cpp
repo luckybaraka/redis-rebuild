@@ -8,6 +8,7 @@
 
 #include "protocol.h"
 #include "serialize.h"
+#include "thread_pool.h"
 #include "zset.h"
 
 enum : uint32_t {
@@ -31,6 +32,29 @@ struct Entry {
 static void entry_destroy(Entry *entry) {
     zset_clear(&entry->zset);
     delete entry;
+}
+
+// Sorted sets bigger than this are freed on the thread pool. Below it a
+// handoff to another thread costs more than just freeing the nodes.
+static const size_t kLargeZsetSize = 1000;
+
+static void zset_free_job(void *arg) {
+    ZSet *zset = (ZSet *)arg;
+    zset_clear(zset);
+    delete zset;
+}
+
+// Empty a sorted set. A large one is moved into its own allocation and
+// handed to a worker, so the event loop does not spend O(n) freeing it.
+// ZSet holds only pointers to its nodes, so a plain copy takes them over.
+static void release_zset(Database &db, ZSet &zset) {
+    if (db.pool && hm_size(&zset.hmap) > kLargeZsetSize) {
+        ZSet *detached = new ZSet(zset);
+        zset = ZSet{};
+        thread_pool_queue(db.pool, zset_free_job, detached);
+    } else {
+        zset_clear(&zset);
+    }
 }
 
 static void entry_set_expiry(Database &db, Entry *entry, uint64_t expire_at_ms) {
@@ -61,6 +85,7 @@ static void make_probe(Entry &probe, std::string &key) {
 static void remove_entry(Database &db, Entry *entry) {
     entry_clear_ttl(db, entry);
     hm_delete(&db.keys, &entry->node, entry_eq);
+    release_zset(db, entry->zset);
     entry_destroy(entry);
 }
 
@@ -143,7 +168,7 @@ static void do_set(Database &db, std::vector<std::string> &cmd, Buffer &out) {
     } else {
         // Like Redis, SET replaces a value of any type and drops its TTL.
         if (entry->type != T_STR) {
-            zset_clear(&entry->zset);
+            release_zset(db, entry->zset);
             entry->type = T_STR;
         }
         entry_clear_ttl(db, entry);

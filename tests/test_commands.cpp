@@ -7,6 +7,7 @@
 #include "commands.h"
 #include "protocol.h"
 #include "serialize.h"
+#include "thread_pool.h"
 
 // Run cmd and decode the single reply frame it produced.
 static Value run(Database &db, std::vector<std::string> cmd) {
@@ -425,6 +426,61 @@ static void test_dbsize() {
     CHECK_EQ(run(db, {"dbsize"}).num, 1);
 }
 
+// Large sorted sets are freed on the thread pool. ASan's leak check at
+// exit proves the workers really freed them; the replies prove the key is
+// gone right away.
+
+static void fill_zset(Database &db, const std::string &key, int n) {
+    for (int i = 0; i < n; i++) {
+        run(db, {"zadd", key, std::to_string(i), "m" + std::to_string(i)});
+    }
+}
+
+static void test_del_large_zset_on_pool() {
+    ThreadPool pool;
+    thread_pool_start(&pool, 2);
+    {
+        Database db;
+        db.pool = &pool;
+        fill_zset(db, "big", 5000);
+        fill_zset(db, "small", 10);
+        CHECK_EQ(run(db, {"del", "big"}).num, 1);
+        CHECK_EQ(run(db, {"del", "small"}).num, 1);
+        CHECK_EQ(run(db, {"zscore", "big", "m1"}).tag, TAG_NIL);
+        CHECK_EQ(run(db, {"dbsize"}).num, 0);
+    }
+    thread_pool_stop(&pool);
+}
+
+static void test_set_over_large_zset_on_pool() {
+    ThreadPool pool;
+    thread_pool_start(&pool, 2);
+    {
+        Database db;
+        db.pool = &pool;
+        fill_zset(db, "k", 3000);
+        run(db, {"set", "k", "plain"});
+        CHECK(run(db, {"get", "k"}).str == "plain");
+    }
+    thread_pool_stop(&pool);
+}
+
+static void test_large_zset_expiry_on_pool() {
+    ThreadPool pool;
+    thread_pool_start(&pool, 2);
+    {
+        Database db;
+        db.pool = &pool;
+        db.clock = fake_clock;
+        fill_zset(db, "k", 3000);
+        run(db, {"pexpire", "k", "10"});
+        g_now += 10;
+        CHECK_EQ(db_expire_keys(db, g_now, 100), 1u);
+        CHECK_EQ(run(db, {"dbsize"}).num, 0);
+    }
+    thread_pool_stop(&pool);
+}
+
 int main() {
     RUN(test_get_missing_key);
     RUN(test_set_then_get);
@@ -456,5 +512,8 @@ int main() {
     RUN(test_sorted_sets_expire_too);
     RUN(test_expire_keys_in_batches);
     RUN(test_dbsize);
+    RUN(test_del_large_zset_on_pool);
+    RUN(test_set_over_large_zset_on_pool);
+    RUN(test_large_zset_expiry_on_pool);
     return check_summary();
 }

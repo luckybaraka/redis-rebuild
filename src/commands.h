@@ -8,6 +8,8 @@
 #include "hashtable.h"
 #include "heap.h"
 
+struct ThreadPool;
+
 // The keyspace: a progressively resized hash table of Entry nodes, plus a
 // min-heap of expiry times for keys with a TTL. Owns its entries and frees
 // them on destruction.
@@ -15,6 +17,7 @@ struct Database {
     HMap keys;
     std::vector<HeapItem> ttl_heap;      // soonest expiry first
     uint64_t (*clock)() = monotonic_ms;  // tests swap in a fake clock
+    ThreadPool *pool = nullptr;          // if set, big values are freed on it
 
     Database() = default;
     Database(const Database &) = delete;
