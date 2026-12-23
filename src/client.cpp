@@ -7,15 +7,22 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <string>
+#include <vector>
+
+#include "net.h"
+#include "protocol.h"
+
 static const uint16_t kDefaultPort = 1234;
 
-static void die(const char *what) {
-    fprintf(stderr, "[%d] %s: %s\n", errno, what, strerror(errno));
-    exit(1);
-}
-
+// Usage: client [port] [message...]
+// Sends each message as its own request and prints every reply.
 int main(int argc, char **argv) {
     uint16_t port = argc > 1 ? (uint16_t)atoi(argv[1]) : kDefaultPort;
+    std::vector<std::string> messages(argv + (argc > 2 ? 2 : argc), argv + argc);
+    if (messages.empty()) {
+        messages = {"hello1", "hello2"};
+    }
 
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
@@ -30,17 +37,21 @@ int main(int argc, char **argv) {
         die("connect");
     }
 
-    const char greeting[] = "hello";
-    if (write(fd, greeting, strlen(greeting)) < 0) {
-        die("write");
+    for (const std::string &m : messages) {
+        if (send_frame(fd, m.data(), m.size()) < 0) {
+            fprintf(stderr, "could not send request (max %zu bytes)\n", kMaxMsg);
+            close(fd);
+            return 1;
+        }
+        std::string reply;
+        if (recv_frame(fd, reply) < 0) {
+            fprintf(stderr, "%s\n", errno == 0 ? "server closed the connection"
+                                               : strerror(errno));
+            close(fd);
+            return 1;
+        }
+        printf("server says: %s\n", reply.c_str());
     }
-
-    char rbuf[64] = {};
-    ssize_t n = read(fd, rbuf, sizeof(rbuf) - 1);
-    if (n < 0) {
-        die("read");
-    }
-    printf("server says: %s\n", rbuf);
     close(fd);
     return 0;
 }

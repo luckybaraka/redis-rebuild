@@ -1,36 +1,47 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <string>
+
+#include "net.h"
+#include "protocol.h"
+
 static const uint16_t kDefaultPort = 1234;
 
-static void die(const char *what) {
-    fprintf(stderr, "[%d] %s: %s\n", errno, what, strerror(errno));
-    exit(1);
-}
+// Serve requests on one connection until the client leaves or misbehaves.
+static void serve_connection(int conn_fd) {
+    std::string request;
+    while (true) {
+        if (recv_frame(conn_fd, request) < 0) {
+            if (errno == 0) {
+                fprintf(stderr, "client closed the connection\n");
+            } else {
+                perror("recv_frame");
+            }
+            return;
+        }
+        fprintf(stderr, "client says: %s\n", request.c_str());
 
-static void handle_client(int conn_fd) {
-    char rbuf[64] = {};
-    ssize_t n = read(conn_fd, rbuf, sizeof(rbuf) - 1);
-    if (n < 0) {
-        perror("read");
-        return;
-    }
-    fprintf(stderr, "client says: %s\n", rbuf);
-
-    const char reply[] = "world";
-    if (write(conn_fd, reply, strlen(reply)) < 0) {
-        perror("write");
+        const char reply[] = "world";
+        if (send_frame(conn_fd, reply, sizeof(reply) - 1) < 0) {
+            perror("send_frame");
+            return;
+        }
     }
 }
 
 int main(int argc, char **argv) {
     uint16_t port = argc > 1 ? (uint16_t)atoi(argv[1]) : kDefaultPort;
+
+    // A client that disconnects mid-reply should end its connection, not
+    // the whole process.
+    signal(SIGPIPE, SIG_IGN);
 
     int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd < 0) {
@@ -61,7 +72,7 @@ int main(int argc, char **argv) {
         if (conn_fd < 0) {
             continue;
         }
-        handle_client(conn_fd);
+        serve_connection(conn_fd);
         close(conn_fd);
     }
 }

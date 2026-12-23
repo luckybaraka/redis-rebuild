@@ -17,10 +17,10 @@ $(BUILD):
 $(BUILD)/%.o: src/%.cpp $(wildcard src/*.h) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/server: $(BUILD)/server.o
+$(BUILD)/server: $(BUILD)/server.o $(LIB_OBJS)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
-$(BUILD)/client: $(BUILD)/client.o
+$(BUILD)/client: $(BUILD)/client.o $(LIB_OBJS)
 	$(CXX) $(CXXFLAGS) $^ -o $@ $(LDFLAGS)
 
 clean:
