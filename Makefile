@@ -11,7 +11,7 @@ all: $(BUILD)/server $(BUILD)/client
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/%.o: src/%.cpp src/*.h | $(BUILD)
+$(BUILD)/%.o: src/%.cpp $(wildcard src/*.h) | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/server: $(BUILD)/server.o
