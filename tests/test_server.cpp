@@ -207,6 +207,52 @@ static void test_keyspace_grows_under_load() {
     close(fd);
 }
 
+// A 10k-player leaderboard: pipeline the ZADDs, page through it with
+// ZQUERY 100 at a time, and check order, completeness and ZRANK.
+static void test_leaderboard() {
+    int fd = connect_or_die();
+    const int n = 10000;
+    for (int i = 0; i < n; i++) {
+        int score = (i * 7919) % n;  // a permutation of 0..n-1
+        send_cmd(fd, {"zadd", "board", std::to_string(score), "p" + std::to_string(i)});
+    }
+    Value r;
+    int added = 0;
+    for (int i = 0; i < n; i++) {
+        added += recv_reply(fd, r) && r.num == 1;
+    }
+    CHECK_EQ(added, n);
+
+    // Page by seeking past the last (score, name) seen, with offset 1.
+    std::string last_score = "-inf", last_name;
+    int64_t offset = 0;
+    int seen = 0;
+    bool ordered = true;
+    double prev = -1;
+    while (true) {
+        send_cmd(fd, {"zquery", "board", last_score, last_name, std::to_string(offset), "100"});
+        if (!recv_reply(fd, r) || r.items.empty()) {
+            break;
+        }
+        for (size_t i = 0; i + 1 < r.items.size(); i += 2) {
+            ordered = ordered && r.items[i + 1].dbl > prev;
+            prev = r.items[i + 1].dbl;
+            seen++;
+        }
+        last_name = r.items[r.items.size() - 2].str;
+        last_score = std::to_string((int64_t)prev);
+        offset = 1;
+    }
+    CHECK_EQ(seen, n);
+    CHECK(ordered);
+
+    // Score s sits at rank s, since the scores are exactly 0..n-1.
+    send_cmd(fd, {"zrank", "board", "p1"});
+    CHECK(recv_reply(fd, r));
+    CHECK_EQ(r.num, 7919 % n);
+    close(fd);
+}
+
 static void test_oversized_request_closes_connection() {
     int fd = connect_or_die();
     uint8_t header[4];
@@ -252,6 +298,7 @@ int main() {
     RUN(test_large_value_in_pipeline);
     RUN(test_many_clients_at_once);
     RUN(test_keyspace_grows_under_load);
+    RUN(test_leaderboard);
     RUN(test_oversized_request_closes_connection);
     RUN(test_client_leaving_mid_request);
     stop_server();
