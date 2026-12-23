@@ -14,6 +14,9 @@ an output buffer. Clients talk to it with length-prefixed binary frames (a
 4-byte little-endian length, then the body, up to 32 MiB), and can pipeline
 any number of requests on one connection.
 
+Each request is a list of strings such as `set name lucky`. Each reply is a
+status code (OK, ERR, or NX for a missing key) followed by the data.
+
 ## Progress
 
 | Chapter | Topic | Status |
@@ -22,8 +25,8 @@ any number of requests on one connection.
 | 3 | TCP server and client | done |
 | 4 | Request-response protocol | done |
 | 5-6 | Event loop with non-blocking IO | done |
-| 7 | Key-value server (GET, SET, DEL) | next |
-| 8 | Hash tables with progressive resizing | |
+| 7 | Key-value server (GET, SET, DEL) | done |
+| 8 | Hash tables with progressive resizing | next |
 | 9 | Data serialization | |
 | 10 | AVL tree | |
 | 11 | Sorted set | |
@@ -41,8 +44,12 @@ any number of requests on one connection.
 
 ```sh
 make
-./build/server 1234          # port is optional, default 1234
-./build/client 1234 hi there # pipelines "hi" and "there", prints both replies
+./build/server            # listens on port 1234, or pass a port
+./build/client set name lucky
+./build/client get name   # lucky
+./build/client del name
+./build/client get name   # (nil)
+./build/client -p 6000 get name   # talk to a server on another port
 ```
 
 ## Tests
@@ -59,13 +66,15 @@ CI runs both with gcc and clang on every push.
 ```
 src/
   net.cpp        read_full / write_all, non-blocking sockets
-  protocol.cpp   length-prefixed framing
+  protocol.cpp   framing, request and response encoding
   buffer.cpp     FIFO byte buffer for connection IO
+  commands.cpp   GET, SET, DEL and the keyspace
   conn.cpp       per-connection state machine (read, parse, write)
   server.cpp     poll() event loop
-  client.cpp     pipelining command-line client
+  client.cpp     command-line client, like a tiny redis-cli
 tests/
   check.h        small test helpers
+  wire.h         send a command, read a reply (for socket tests)
   test_*.cpp     unit tests, one binary each
   test_server.cpp end-to-end tests against the real server binary
   integration.sh starts the server and drives it with the client
