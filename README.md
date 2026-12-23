@@ -17,6 +17,11 @@ any number of requests on one connection.
 Each request is a list of strings such as `set name lucky`. Each reply is a
 status code (OK, ERR, or NX for a missing key) followed by the data.
 
+Keys live in a hand-written hash table that resizes a little at a time, so
+no single request pays for rehashing the whole keyspace. Inserting 2 million
+keys, the slowest single insert takes about 0.1 ms, against about 148 ms for
+`std::unordered_map` (`make bench`).
+
 ## Progress
 
 | Chapter | Topic | Status |
@@ -26,8 +31,8 @@ status code (OK, ERR, or NX for a missing key) followed by the data.
 | 4 | Request-response protocol | done |
 | 5-6 | Event loop with non-blocking IO | done |
 | 7 | Key-value server (GET, SET, DEL) | done |
-| 8 | Hash tables with progressive resizing | next |
-| 9 | Data serialization | |
+| 8 | Hash tables with progressive resizing | done |
+| 9 | Data serialization | next |
 | 10 | AVL tree | |
 | 11 | Sorted set | |
 | 12 | Timers and idle timeouts | |
@@ -57,6 +62,7 @@ make
 ```sh
 make test   # unit tests, then an integration test against the real binaries
 make asan   # the same suite built with AddressSanitizer and UBSan
+make bench  # worst-case insert latency, hash table vs std::unordered_map
 ```
 
 CI runs both with gcc and clang on every push.
@@ -68,6 +74,7 @@ src/
   net.cpp        read_full / write_all, non-blocking sockets
   protocol.cpp   framing, request and response encoding
   buffer.cpp     FIFO byte buffer for connection IO
+  hashtable.cpp  intrusive hash table with progressive resizing
   commands.cpp   GET, SET, DEL and the keyspace
   conn.cpp       per-connection state machine (read, parse, write)
   server.cpp     poll() event loop
@@ -78,5 +85,6 @@ tests/
   test_*.cpp     unit tests, one binary each
   test_server.cpp end-to-end tests against the real server binary
   integration.sh starts the server and drives it with the client
+bench/           benchmarks, run with make bench
 docs/notes/      what each chapter taught me
 ```
