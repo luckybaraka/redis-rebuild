@@ -162,6 +162,32 @@ static void test_many_clients_at_once() {
     }
 }
 
+// 20k SETs pipelined on one connection push the keyspace through
+// several resizes while the server is busy. Every key must read back.
+static void test_keyspace_grows_under_load() {
+    int fd = connect_or_die();
+    const int n = 20000;
+    for (int i = 0; i < n; i++) {
+        send_cmd(fd, {"set", "load:" + std::to_string(i), std::to_string(i)});
+    }
+    Reply r;
+    int ok = 0;
+    for (int i = 0; i < n; i++) {
+        ok += recv_reply(fd, r) && r.status == RES_OK;
+    }
+    CHECK_EQ(ok, n);
+
+    for (int i = 0; i < n; i++) {
+        send_cmd(fd, {"get", "load:" + std::to_string(i)});
+    }
+    int matched = 0;
+    for (int i = 0; i < n; i++) {
+        matched += recv_reply(fd, r) && r.data == std::to_string(i);
+    }
+    CHECK_EQ(matched, n);
+    close(fd);
+}
+
 static void test_oversized_request_closes_connection() {
     int fd = connect_or_die();
     uint8_t header[4];
@@ -206,6 +232,7 @@ int main() {
     RUN(test_keyspace_is_shared);
     RUN(test_large_value_in_pipeline);
     RUN(test_many_clients_at_once);
+    RUN(test_keyspace_grows_under_load);
     RUN(test_oversized_request_closes_connection);
     RUN(test_client_leaving_mid_request);
     stop_server();
