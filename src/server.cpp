@@ -40,6 +40,19 @@ static int open_listener(uint16_t port) {
     return fd;
 }
 
+// The port the socket actually got. Differs from the requested one when
+// that was 0, which asks the kernel for any free port.
+static uint16_t bound_port(int fd) {
+    struct sockaddr_in addr = {};
+    socklen_t len = sizeof(addr);
+    if (getsockname(fd, (struct sockaddr *)&addr, &len) < 0) {
+        die("getsockname");
+    }
+    return ntohs(addr.sin_port);
+}
+
+// Usage: server [port]. Port 0 picks any free port; the one chosen is
+// printed on stderr, which is how the tests find it.
 int main(int argc, char **argv) {
     uint16_t port = argc > 1 ? (uint16_t)atoi(argv[1]) : kDefaultPort;
 
@@ -48,7 +61,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
 
     int listen_fd = open_listener(port);
-    fprintf(stderr, "listening on port %u\n", port);
+    fprintf(stderr, "listening on port %u\n", bound_port(listen_fd));
 
     // Indexed by fd. The kernel hands out the lowest free fd, so this stays
     // compact.

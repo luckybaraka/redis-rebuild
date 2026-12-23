@@ -45,31 +45,46 @@ static bool server_alive() {
     return waitpid(g_server, nullptr, WNOHANG) == 0;
 }
 
+// Start the server on port 0 so the kernel picks a free port, then read
+// the chosen port from the "listening on port N" line on its stderr.
+// Nothing to guess, so nothing can collide.
 static void start_server() {
     const char *bin = getenv("SERVER_BIN");
     if (!bin) {
         bin = "build/server";
     }
-    // Below the ephemeral range (32768 and up), so no outgoing connection
-    // can already be holding it.
-    g_port = (uint16_t)(10000 + getpid() % 20000);
-    std::string port = std::to_string(g_port);
-
+    int out[2];
+    if (pipe(out) < 0) {
+        die("pipe");
+    }
     g_server = fork();
     if (g_server == 0) {
-        execl(bin, bin, port.c_str(), (char *)nullptr);
+        dup2(out[1], STDERR_FILENO);
+        close(out[0]);
+        close(out[1]);
+        execl(bin, bin, "0", (char *)nullptr);
         _exit(127);
     }
-    for (int i = 0; i < 50 && server_alive(); i++) {
-        int fd = try_connect();
-        if (fd >= 0) {
-            close(fd);
-            return;
+    close(out[1]);
+
+    // fgets returns nullptr if the server exits before printing the line.
+    FILE *log = fdopen(out[0], "r");
+    char line[256];
+    unsigned port = 0;
+    while (fgets(line, sizeof(line), log)) {
+        if (sscanf(line, "listening on port %u", &port) == 1) {
+            break;
         }
-        usleep(100 * 1000);
+        fputs(line, stderr);  // pass anything unexpected through
     }
-    fprintf(stderr, "server at %s did not start on port %u\n", bin, g_port);
-    exit(1);
+    // The server only logs at startup, and it ignores SIGPIPE, so closing
+    // our end now is safe.
+    fclose(log);
+    if (port == 0) {
+        fprintf(stderr, "server at %s did not start\n", bin);
+        exit(1);
+    }
+    g_port = (uint16_t)port;
 }
 
 static void stop_server() {

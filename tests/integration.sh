@@ -3,26 +3,23 @@
 set -euo pipefail
 
 BIN=${BIN:-build}
-# Stay below the kernel's ephemeral range (32768 and up on Linux), where an
-# outgoing connection from another test could already hold the port.
-PORT=${PORT:-$((10000 + RANDOM % 20000))}
 LOG=$(mktemp)
 failures=0
 
-"$BIN/server" "$PORT" 2>"$LOG" &
+# Port 0 lets the kernel pick a free port, so there is nothing to collide
+# with. The server prints the one it got.
+"$BIN/server" 0 2>"$LOG" &
 server_pid=$!
 trap 'kill $server_pid 2>/dev/null || true; rm -f "$LOG"' EXIT
 
-# Wait for the port to open instead of sleeping a fixed time. If the server
-# never comes up, say why instead of failing every check below.
-up=0
+PORT=
 for _ in $(seq 50); do
-    if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then up=1; break; fi
-    if ! kill -0 "$server_pid" 2>/dev/null; then break; fi
+    PORT=$(sed -n 's/^listening on port \([0-9]*\)$/\1/p' "$LOG")
+    if [[ -n "$PORT" ]] || ! kill -0 "$server_pid" 2>/dev/null; then break; fi
     sleep 0.1
 done
-if [[ $up == 0 ]]; then
-    echo "server did not start on port $PORT:"
+if [[ -z "$PORT" ]]; then
+    echo "server did not start:"
     cat "$LOG"
     exit 1
 fi
